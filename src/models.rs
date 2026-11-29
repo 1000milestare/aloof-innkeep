@@ -37,9 +37,6 @@ pub struct Config {
     pub cleaning_buffer_hours: u32,
     pub seam_api_key: String,
     pub seam_device_id: String,
-    pub gmail_client_id: String,
-    pub gmail_client_secret: String,
-    pub gmail_refresh_token: String,
     /// Owner addresses allowed to send check-in/checkout commands (OWNER_EMAILS).
     /// Empty disables commands.
     pub owner_emails: String,
@@ -53,16 +50,12 @@ pub struct Config {
 }
 
 /// Connector names accepted in MAIL_SOURCES.
-pub const KNOWN_MAIL_SOURCES: &[&str] = &["cloudflare", "gmail"];
+pub const KNOWN_MAIL_SOURCES: &[&str] = &["cloudflare"];
 
 /// Parse MAIL_SOURCES. Unknown names, an empty list, or a listed source whose
 /// credentials are missing are all errors, so a misconfigured run fails at startup
 /// rather than quietly using fewer sources.
-pub fn parse_mail_sources(
-    raw: &str,
-    cloudflare_ready: bool,
-    gmail_ready: bool,
-) -> Result<Vec<String>, String> {
+pub fn parse_mail_sources(raw: &str, cloudflare_ready: bool) -> Result<Vec<String>, String> {
     let mut sources: Vec<String> = Vec::new();
     for name in raw.split(',').map(|n| n.trim().to_lowercase()) {
         if name.is_empty() {
@@ -86,9 +79,6 @@ pub fn parse_mail_sources(
         match source.as_str() {
             "cloudflare" if !cloudflare_ready => {
                 return Err("MAIL_SOURCES includes cloudflare but CF_ACCOUNT_ID, CF_KV_NAMESPACE_ID or CF_API_TOKEN is missing".to_string())
-            }
-            "gmail" if !gmail_ready => {
-                return Err("MAIL_SOURCES includes gmail but GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET or GMAIL_REFRESH_TOKEN is missing".to_string())
             }
             _ => {}
         }
@@ -130,19 +120,9 @@ impl Config {
                 .unwrap_or_default()
                 .is_empty()
             && !std::env::var("CF_API_TOKEN").unwrap_or_default().is_empty();
-        let gmail_ready = !std::env::var("GMAIL_CLIENT_ID")
-            .unwrap_or_default()
-            .is_empty()
-            && !std::env::var("GMAIL_CLIENT_SECRET")
-                .unwrap_or_default()
-                .is_empty()
-            && !std::env::var("GMAIL_REFRESH_TOKEN")
-                .unwrap_or_default()
-                .is_empty();
         let mail_sources = parse_mail_sources(
             &std::env::var("MAIL_SOURCES").unwrap_or_else(|_| "cloudflare".to_string()),
             cloudflare_ready,
-            gmail_ready,
         )?;
 
         Ok(Config {
@@ -161,9 +141,6 @@ impl Config {
                 .unwrap_or(3),
             seam_api_key: std::env::var("SEAM_API_KEY").unwrap_or_default(),
             seam_device_id: std::env::var("SEAM_DEVICE_ID").unwrap_or_default(),
-            gmail_client_id: std::env::var("GMAIL_CLIENT_ID").unwrap_or_default(),
-            gmail_client_secret: std::env::var("GMAIL_CLIENT_SECRET").unwrap_or_default(),
-            gmail_refresh_token: std::env::var("GMAIL_REFRESH_TOKEN").unwrap_or_default(),
             owner_emails: std::env::var("OWNER_EMAILS")
                 .unwrap_or_default()
                 .trim()
@@ -180,9 +157,9 @@ mod tests {
     use super::parse_mail_sources;
 
     #[test]
-    fn cloudflare_alone_is_accepted_when_ready() {
+    fn cloudflare_is_accepted_when_ready() {
         assert_eq!(
-            parse_mail_sources("cloudflare", true, false).unwrap(),
+            parse_mail_sources("cloudflare", true).unwrap(),
             vec!["cloudflare"]
         );
     }
@@ -190,36 +167,31 @@ mod tests {
     #[test]
     fn names_are_trimmed_lowercased_and_deduplicated() {
         assert_eq!(
-            parse_mail_sources(" Cloudflare , gmail,cloudflare ", true, true).unwrap(),
-            vec!["cloudflare", "gmail"]
+            parse_mail_sources(" Cloudflare ,cloudflare ", true).unwrap(),
+            vec!["cloudflare"]
         );
     }
 
     #[test]
     fn unknown_source_is_an_error() {
-        let err = parse_mail_sources("cloudflare,imap", true, true).unwrap_err();
+        let err = parse_mail_sources("cloudflare,imap", true).unwrap_err();
+        assert!(err.contains("unknown source"), "{err}");
+    }
+
+    #[test]
+    fn retired_gmail_source_is_an_error() {
+        let err = parse_mail_sources("gmail", true).unwrap_err();
         assert!(err.contains("unknown source"), "{err}");
     }
 
     #[test]
     fn empty_list_is_an_error() {
-        assert!(parse_mail_sources(" , ", true, true).is_err());
+        assert!(parse_mail_sources(" , ", true).is_err());
     }
 
     #[test]
     fn listed_source_without_credentials_is_an_error() {
-        let err = parse_mail_sources("gmail", true, false).unwrap_err();
-        assert!(err.contains("gmail"), "{err}");
-        let err = parse_mail_sources("cloudflare", false, true).unwrap_err();
+        let err = parse_mail_sources("cloudflare", false).unwrap_err();
         assert!(err.contains("cloudflare"), "{err}");
-    }
-
-    #[test]
-    fn credentials_alone_do_not_enable_a_source() {
-        // gmail has credentials but is not listed, so it is not in the result.
-        assert_eq!(
-            parse_mail_sources("cloudflare", true, true).unwrap(),
-            vec!["cloudflare"]
-        );
     }
 }

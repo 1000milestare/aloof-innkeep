@@ -53,7 +53,7 @@ pub async fn sync_command(
     )?;
 
     // Per-reservation check-in/checkout times from reminder emails and owner
-    // commands. Mail comes from Cloudflare KV and/or Gmail, whichever is configured.
+    // commands. Mail comes from the Cloudflare KV store.
     let res_ids: Vec<String> = events.iter().map(|e| e.reservation_id.clone()).collect();
 
     // Reservations whose times came from a reminder or command this run. Only these
@@ -64,7 +64,7 @@ pub async fn sync_command(
     let kv_mail = mailbox::load_kv(config).await;
 
     let mails = match &kv_mail {
-        Ok(kv) => mailbox::collect_with(config, &res_ids, kv).await,
+        Ok(kv) => mailbox::collect_with(config, kv).await,
         Err(e) => Err(anyhow::anyhow!("{}", e)),
     };
     match mails {

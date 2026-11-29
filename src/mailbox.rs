@@ -1,10 +1,9 @@
 //! Mail the sync reads, from two sources that produce the same `Mail`:
-//! - the KV store filled by the Cloudflare Email Worker (no Gmail needed)
-//! - Gmail, while it is still configured
+//! - the KV store filled by the Cloudflare Email Worker
 //!
 //! Who may send what, and which value is newest, is decided here once.
 
-use crate::gmail::{self, ReservationTimes, TimeCommand};
+use crate::mail_parse::{self, ReservationTimes, TimeCommand};
 use crate::models::Config;
 use anyhow::Result;
 use std::collections::{BTreeSet, HashMap};
@@ -164,53 +163,27 @@ pub async fn load_kv(config: &Config) -> Result<Vec<Mail>> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Connector {
     Cloudflare,
-    Gmail,
 }
 
 impl Connector {
     pub fn name(self) -> &'static str {
         match self {
             Self::Cloudflare => "cloudflare",
-            Self::Gmail => "gmail",
         }
     }
 
     /// Mail for these reservations. `kv` is the Cloudflare mail already read this run,
     /// so the store is read once however many connectors use it.
-    async fn mail(
-        self,
-        config: &Config,
-        reservation_ids: &[String],
-        kv: &[Mail],
-    ) -> Result<Vec<Mail>> {
+    async fn mail(self, kv: &[Mail]) -> Result<Vec<Mail>> {
         match self {
             Self::Cloudflare => Ok(kv.to_vec()),
-            Self::Gmail => {
-                gmail::fetch_mail_for_reservations(
-                    &config.gmail_client_id,
-                    &config.gmail_client_secret,
-                    &config.gmail_refresh_token,
-                    &config.owner_emails,
-                    reservation_ids,
-                )
-                .await
-            }
         }
     }
 
     /// Reservation codes named by cancellation mail from this connector.
-    async fn cancellations(self, config: &Config, kv: &[Mail]) -> Result<BTreeSet<String>> {
+    async fn cancellations(self, kv: &[Mail]) -> Result<BTreeSet<String>> {
         match self {
             Self::Cloudflare => Ok(cancelled_codes(kv)),
-            Self::Gmail => {
-                gmail::fetch_cancelled_reservation_ids(
-                    &config.gmail_client_id,
-                    &config.gmail_client_secret,
-                    &config.gmail_refresh_token,
-                    crate::commands::cancel::CANCELLATION_LOOKBACK_DAYS,
-                )
-                .await
-            }
         }
     }
 }
@@ -222,7 +195,6 @@ pub fn active_connectors(config: &Config) -> Vec<Connector> {
         .iter()
         .filter_map(|name| match name.as_str() {
             "cloudflare" => Some(Connector::Cloudflare),
-            "gmail" => Some(Connector::Gmail),
             _ => None,
         })
         .collect()
@@ -231,14 +203,10 @@ pub fn active_connectors(config: &Config) -> Vec<Connector> {
 /// Mail from every active connector for these reservations. `kv` is the Cloudflare
 /// mail already read by `load_kv`. A failing connector is counted, and the others'
 /// results are still used.
-pub async fn collect_with(
-    config: &Config,
-    reservation_ids: &[String],
-    kv: &[Mail],
-) -> Result<Vec<Mail>> {
+pub async fn collect_with(config: &Config, kv: &[Mail]) -> Result<Vec<Mail>> {
     let mut mails = Vec::new();
     for connector in active_connectors(config) {
-        match connector.mail(config, reservation_ids, kv).await {
+        match connector.mail(kv).await {
             Ok(found) => mails.extend(found),
             Err(e) => crate::fail!(
                 "✗ {} mail lookup failed, using other sources only: {}",
@@ -255,7 +223,7 @@ pub async fn collect_with(
 pub async fn cancelled_ids_with(config: &Config, kv: &[Mail]) -> Result<BTreeSet<String>> {
     let mut ids = BTreeSet::new();
     for connector in active_connectors(config) {
-        match connector.cancellations(config, kv).await {
+        match connector.cancellations(kv).await {
             Ok(found) => ids.extend(found),
             Err(e) => crate::fail!(
                 "✗ {} cancellation lookup failed, using other sources only: {}",
@@ -278,7 +246,7 @@ pub fn cancelled_codes(mails: &[Mail]) -> BTreeSet<String> {
     mails
         .iter()
         .filter(|m| m.from == AIRBNB_SENDER)
-        .filter_map(|m| gmail::parse_cancellation_subject(&m.subject))
+        .filter_map(|m| mail_parse::parse_cancellation_subject(&m.subject))
         .collect()
 }
 
@@ -305,18 +273,18 @@ pub fn reservation_times(
 
         for mail in mails {
             if mail.from == AIRBNB_SENDER {
-                if let Some(times) = gmail::parse_times_from_email(&mail.text, rid) {
+                if let Some(times) = mail_parse::parse_times_from_email(&mail.text, rid) {
                     reminders.push((mail.received_ms, times));
                 }
             } else if owners.contains(&mail.from) {
                 // Only the first check-in and first check-out in one message count, so
                 // a later line (for example one quoted from an earlier message) can't
                 // override the newest instruction at the top.
-                let mut found = gmail::parse_time_commands(&mail.text, rid);
+                let mut found = mail_parse::parse_time_commands(&mail.text, rid);
                 let (mut seen_in, mut seen_out) = (false, false);
                 found.retain(|c| match c {
-                    gmail::TimeCommand::CheckIn(_) => !std::mem::replace(&mut seen_in, true),
-                    gmail::TimeCommand::CheckOut(_) => !std::mem::replace(&mut seen_out, true),
+                    TimeCommand::CheckIn(_) => !std::mem::replace(&mut seen_in, true),
+                    TimeCommand::CheckOut(_) => !std::mem::replace(&mut seen_out, true),
                 });
                 for c in &found {
                     tracing::info!(
@@ -327,7 +295,7 @@ pub fn reservation_times(
                     );
                 }
                 commands.extend(found.into_iter().map(|c| (mail.received_ms, c)));
-            } else if !gmail::parse_time_commands(&mail.text, rid).is_empty() {
+            } else if !mail_parse::parse_time_commands(&mail.text, rid).is_empty() {
                 tracing::warn!(
                     "{}: command ignored, sender not in OWNER_EMAILS ({} configured)",
                     rid,
@@ -337,7 +305,7 @@ pub fn reservation_times(
         }
 
         if let Some(times) =
-            gmail::resolve_times(reminders, commands, default_checkin, default_checkout)
+            mail_parse::resolve_times(reminders, commands, default_checkin, default_checkout)
         {
             out.insert(rid.clone(), times);
         }

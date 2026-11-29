@@ -1,10 +1,10 @@
 mod buffer;
 mod commands;
 mod event_filter;
-mod gmail;
 mod google;
 mod ics;
 mod logger;
+mod mail_parse;
 mod mailbox;
 mod models;
 mod reconcile;
@@ -47,9 +47,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "audit" => {
             commands::audit_command(&config).await?;
         }
-        "auth-gmail" => {
-            commands::auth_gmail_command(&config).await?;
-        }
         "help" | "--help" => {
             println!("aloof-innkeep — vacation rental calendar sync\n");
             println!("USAGE:");
@@ -59,7 +56,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("  aloof-innkeep audit              # Read-only sync accuracy check");
             println!("  aloof-innkeep seam-audit         # Read-only lock code check vs calendar");
             println!("  aloof-innkeep cancel             # Remove events + codes for cancelled reservations");
-            println!("  aloof-innkeep auth-gmail         # One-time Gmail OAuth setup");
             println!("  aloof-innkeep --dry-run          # Preview any of the above");
         }
         _ => {
