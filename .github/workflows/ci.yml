@@ -64,11 +64,14 @@ jobs:
       - name: Build release
         run: cargo build --release --verbose
 
-  # Reports line coverage in the run summary. It does not fail the build: the
-  # numbers are for watching trends, not a gate.
+  # Reports line coverage in the run summary, and on pushes to main publishes two
+  # badge files to the `badges` branch. It does not fail the build: the numbers are
+  # for watching trends, not a gate.
   coverage:
     name: Coverage
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # only used by the badge step, on pushes to main
     steps:
       - uses: actions/checkout@v7
 
@@ -86,12 +89,15 @@ jobs:
 
       - name: Rust coverage
         run: |
+          cargo llvm-cov --json --output-path rust-cov.json
+          cargo llvm-cov report --summary-only 2>/dev/null | grep -E "^(Filename|TOTAL|[a-z_/]+\.rs)" > rust-summary.txt
           {
             echo "## Rust line coverage"
             echo '```'
-            cargo llvm-cov --summary-only 2>/dev/null | grep -E "^(Filename|TOTAL|[a-z_/]+\.rs)"
+            cat rust-summary.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          jq -r '.data[0].totals.lines.percent' rust-cov.json > rust-pct.txt
 
       - uses: actions/setup-node@v7
         with:
@@ -101,9 +107,40 @@ jobs:
         working-directory: worker
         run: |
           npm ci
+          node --test --experimental-test-coverage --experimental-strip-types test/*.test.ts > ../worker-cov.txt 2>&1 || true
           {
             echo "## Worker coverage"
             echo '```'
-            node --test --experimental-test-coverage --experimental-strip-types test/*.test.ts 2>&1 | grep -E "^# +(file|src|index|all files)"
+            grep -E "^# +(file|src|index|all files)" ../worker-cov.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          awk -F'|' '/all files/ {gsub(/ /, "", $2); print $2}' ../worker-cov.txt > ../worker-pct.txt
+
+      - name: Publish coverage badges
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          color() {
+            if [ "$1" -ge 80 ]; then echo brightgreen
+            elif [ "$1" -ge 70 ]; then echo green
+            elif [ "$1" -ge 50 ]; then echo yellow
+            else echo red; fi
+          }
+          badge() { # label, percent-file, output-file
+            pct=$(printf "%.0f" "$(cat "$2")")
+            printf '{"schemaVersion":1,"label":"%s","message":"%s%%","color":"%s"}\n' \
+              "$1" "$pct" "$(color "$pct")" > "$3"
+          }
+          badge "Rust coverage" rust-pct.txt rust-coverage.json
+          badge "Worker coverage" worker-pct.txt worker-coverage.json
+          # The badges branch holds only the latest numbers, so it is rebuilt each time.
+          dir=$(mktemp -d)
+          cp rust-coverage.json worker-coverage.json "$dir"/
+          cd "$dir"
+          git init -q -b badges
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Coverage badges for ${GITHUB_SHA::7}"
+          git push -q --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" badges

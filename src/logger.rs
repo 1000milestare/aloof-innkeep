@@ -47,3 +47,16 @@ pub fn init_logger(log_file: &str, log_level: &str) -> Result<()> {
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn record_failure_increments_the_run_count() {
+        let before = failure_count();
+        record_failure();
+        record_failure();
+        assert_eq!(failure_count(), before + 2);
+    }
+}
