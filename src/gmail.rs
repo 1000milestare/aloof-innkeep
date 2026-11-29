@@ -86,7 +86,7 @@ pub async fn fetch_mail_for_reservations(
     client_id: &str,
     client_secret: &str,
     refresh_token: &str,
-    command_sender: &str,
+    owner_emails: &str,
     reservation_ids: &[String],
 ) -> Result<Vec<Mail>> {
     let access_token = get_access_token(client_id, client_secret, refresh_token).await?;
@@ -95,7 +95,7 @@ pub async fn fetch_mail_for_reservations(
 
     for rid in reservation_ids {
         out.extend(search_messages(&client, &access_token, "from:automated@airbnb.com", rid).await);
-        let senders: Vec<String> = command_sender
+        let senders: Vec<String> = owner_emails
             .split(',')
             .map(bare_address)
             .filter(|s| !s.is_empty())

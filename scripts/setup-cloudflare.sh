@@ -67,18 +67,18 @@ sed "s/REPLACE_WITH_KV_NAMESPACE_ID/$ns_id/" "$TEMPLATE" > "$LOCAL_TOML"
 echo "Wrote worker/wrangler.local.toml (git-ignored)"
 
 say "Worker secrets"
-printf '%s' "$OWNER_EMAILS" | npx --yes wrangler secret put OWNER_SENDERS --config "$LOCAL_TOML" >/dev/null
+printf '%s' "$OWNER_EMAILS" | npx --yes wrangler secret put OWNER_EMAILS --config "$LOCAL_TOML" >/dev/null
 printf '%s' "$FORWARD_EMAIL" | npx --yes wrangler secret put FORWARD_TO --config "$LOCAL_TOML" >/dev/null
 echo "Needs: fine-grained GitHub token, Actions read/write on $REPO."
 gh_token="$(ask_secret "GitHub token for the Worker")"
 printf '%s' "$gh_token" | npx --yes wrangler secret put GITHUB_TOKEN --config "$LOCAL_TOML" >/dev/null
-echo "Secrets stored in the Worker: OWNER_SENDERS, FORWARD_TO, GITHUB_TOKEN"
+echo "Secrets stored in the Worker: OWNER_EMAILS, FORWARD_TO, GITHUB_TOKEN"
 
 say "Org secrets ($ORG), shared with $REPO only"
 gh secret set CF_ACCOUNT_ID --org "$ORG" --visibility selected --repos "$REPO" <<<"$ACCOUNT_ID"
 gh secret set CF_KV_NAMESPACE_ID --org "$ORG" --visibility selected --repos "$REPO" <<<"$ns_id"
-gh secret set COMMAND_SENDER --org "$ORG" --visibility selected --repos "$REPO" <<<"$OWNER_EMAILS"
-echo "Secrets set: CF_ACCOUNT_ID, CF_KV_NAMESPACE_ID, COMMAND_SENDER"
+gh secret set OWNER_EMAILS --org "$ORG" --visibility selected --repos "$REPO" <<<"$OWNER_EMAILS"
+echo "Secrets set: CF_ACCOUNT_ID, CF_KV_NAMESPACE_ID, OWNER_EMAILS"
 
 echo "Needs: Cloudflare API token with Account > Workers KV Storage > Read"
 echo "       and Account > Workers Scripts > Edit (My Profile > API Tokens)."
