@@ -42,6 +42,16 @@ pub async fn create_codes_command(
     let seam_client =
         seam::SeamClient::new(config.seam_api_key.clone(), config.seam_device_id.clone());
 
+    // One read of the device's codes for the whole run, instead of one per event.
+    // If it fails we can't tell create from update for any event, so skip them all.
+    let snapshot = match seam_client.snapshot().await {
+        Ok(snapshot) => snapshot,
+        Err(e) => {
+            crate::fail!("✗ Could not read existing codes, skipping all: {}", e);
+            return Ok(());
+        }
+    };
+
     for (idx, event) in events.iter().enumerate() {
         let name = event.booking_id.as_deref().unwrap_or(&event.reservation_id);
         let label = format!("[Code {}/{}] {}", idx + 1, events.len(), name);
@@ -65,17 +75,7 @@ pub async fn create_codes_command(
         // Read-only lookup, so it runs in dry-run too and the preview is accurate.
         // If we can't read the device state we don't know whether to create or
         // update, so skip this event rather than guess.
-        let existing = match seam_client.find_existing_code(event).await {
-            Ok(existing) => existing,
-            Err(e) => {
-                crate::fail!(
-                    "{} - ✗ Could not read existing codes, skipping: {}",
-                    label,
-                    e
-                );
-                continue;
-            }
-        };
+        let existing = snapshot.find(event);
 
         match seam::plan_code_action(existing.as_ref(), event, &code) {
             seam::CodeAction::Unchanged => {
