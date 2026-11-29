@@ -512,25 +512,6 @@ fn unescape_ics_text(input: &str) -> String {
         .replace("\\\\", "\\")
 }
 
-/// Unfold RFC 5545 line continuations in raw ICS file content
-/// (lines beginning with a space/tab are continuations of the previous line).
-/// Not needed for Google Calendar API responses, but kept for completeness.
-#[allow(dead_code)]
-fn unfold_ics_lines(input: &str) -> String {
-    let mut result = String::with_capacity(input.len());
-    for line in input.lines() {
-        if line.starts_with(' ') || line.starts_with('\t') {
-            result.push_str(line[1..].trim_end());
-        } else {
-            if !result.is_empty() {
-                result.push('\n');
-            }
-            result.push_str(line);
-        }
-    }
-    result
-}
-
 fn generate_jwt(client_email: &str, private_key: &str) -> Result<String> {
     use jsonwebtoken::{encode, Algorithm, EncodingKey};
     use serde::{Deserialize, Serialize};

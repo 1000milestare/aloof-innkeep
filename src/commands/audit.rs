@@ -10,7 +10,7 @@ pub async fn audit_command(config: &Config) -> Result<(), Box<dyn std::error::Er
     tracing::info!("Starting audit — read-only calendar sync check");
 
     // 1. Fetch and parse ICS (source of truth)
-    let ics_content = ics::fetch_ics(&config.ics_url).await?;
+    let ics_content = ics::fetch_ics(&config.property_calendar_url).await?;
     let reservations = ics::parse_reservations(&ics_content)?;
     let expected = ics::transform_to_calendar_events(
         reservations,

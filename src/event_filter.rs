@@ -89,8 +89,8 @@ pub fn extract_phone(description: &str, title: &str) -> Option<String> {
         .or_else(|| extract_phone_from_title(title))
 }
 
-/// Check if an event is bookable (has phone number)
-#[allow(dead_code)]
+/// Check if an event is bookable (has phone number). Used by tests.
+#[cfg(test)]
 pub fn is_bookable_event(description: &str, title: &str) -> bool {
     extract_phone(description, title).is_some()
 }

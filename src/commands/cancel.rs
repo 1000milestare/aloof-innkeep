@@ -29,7 +29,7 @@ pub async fn cancel_command(
         tracing::info!("DRY RUN MODE - nothing will be deleted");
     }
 
-    let ics_content = ics::fetch_ics(&config.ics_url).await?;
+    let ics_content = ics::fetch_ics(&config.property_calendar_url).await?;
     let reservations = ics::parse_reservations(&ics_content)?;
     let expected = ics::transform_to_calendar_events(
         reservations,
