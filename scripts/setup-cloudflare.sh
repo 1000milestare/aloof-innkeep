@@ -102,7 +102,7 @@ cat <<MANUAL
    Leave the catch-all alone.
 
 3. Test:
-   - Forward an Airbnb email to the command address; check the human copy arrives.
+   - Forward a booking platform email to the command address; check the human copy arrives.
    - Email Routing > Activity log shows the delivery.
    - npx wrangler tail --config worker/wrangler.local.toml shows "Workflow dispatched".
    - Send a command such as "checkout <real reservation code> 13:00" and check the next run.

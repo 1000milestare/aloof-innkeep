@@ -1,11 +1,11 @@
 //! Remove calendar events and lock codes for cancelled reservations.
 //!
 //! A reservation counts as cancelled when either:
-//! - Airbnb cancellation emails name it (the source of truth), or
+//! - platform cancellation emails name it (the source of truth), or
 //! - it has dropped out of the ICS feed (`plan_cancellations`).
 //!
 //! Safety:
-//! - only calendar events carrying an Airbnb reservation ID are candidates, and
+//! - only calendar events carrying a booking ID are candidates, and
 //!   only stays starting today or later (list_bookable_events enforces this)
 //! - only the lock code named after that same reservation is deleted; other
 //!   codes on the device (owner, cleaner) are never touched
@@ -58,7 +58,7 @@ pub async fn cancel_command(
         .filter_map(|e| e.booking_id.clone())
         .collect();
 
-    // Cancellation emails are the source of truth (there is no Airbnb API). Only
+    // Cancellation emails are the source of truth (there is no booking platform API). Only
     // calendar events are candidates, and list_bookable_events has already dropped
     // stays that started before today, so this only acts on today-or-later stays.
     match mailbox::cancelled_ids(config).await {
@@ -127,12 +127,12 @@ pub async fn cancel_command(
             continue;
         }
 
-        if let Some(airbnb_id) = event.booking_id.as_deref() {
+        if let Some(booking_id) = event.booking_id.as_deref() {
             // Buffer goes first: if it can't be removed we keep the booking,
             // so the next run still sees the cancellation and retries.
             if dry_run {
                 tracing::info!("{} - Would delete cleaning buffer", name);
-            } else if let Err(e) = google_client.delete_cleaning_buffer(airbnb_id).await {
+            } else if let Err(e) = google_client.delete_cleaning_buffer(booking_id).await {
                 crate::fail!("{} - ✗ Could not delete cleaning buffer: {}", name, e);
                 tracing::warn!("{} - Keeping calendar event so the next run retries", name);
                 continue;

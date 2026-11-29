@@ -3,7 +3,7 @@
 
 use regex::Regex;
 
-/// Check-in/checkout times parsed from an Airbnb email.
+/// Check-in/checkout times parsed from a platform email.
 #[derive(Debug, Clone)]
 pub struct ReservationTimes {
     pub checkin_time: String,  // e.g. "15:00"
@@ -12,9 +12,9 @@ pub struct ReservationTimes {
     pub guest_count: Option<String>,
 }
 
-/// Reservation code from an Airbnb cancellation subject, e.g.
+/// Reservation code from a platform cancellation subject, e.g.
 /// "Canceled: Reservation HMEXAMPLE01 for Sep 25–28, 2025" → "HMEXAMPLE01".
-/// Returns None for anything else (reminders, confirmations, other Airbnb mail).
+/// Returns None for anything else (reminders, confirmations, other platform mail).
 pub fn parse_cancellation_subject(subject: &str) -> Option<String> {
     let re = Regex::new(r"^Canceled: Reservation ([A-Z0-9]{8,12}) for ").ok()?;
     re.captures(subject.trim())
@@ -118,7 +118,7 @@ fn newest(items: impl Iterator<Item = (i64, String)>) -> Option<String> {
     items.max_by_key(|(ts, _)| *ts).map(|(_, t)| t)
 }
 
-/// Parse check-in/checkout times from the plaintext body of an Airbnb email.
+/// Parse check-in/checkout times from the plaintext body of a platform email.
 ///
 /// Expected format in plaintext:
 /// ```
@@ -153,7 +153,7 @@ pub(crate) fn parse_times_from_email(body: &str, reservation_id: &str) -> Option
     })
 }
 
-/// Parse the guest breakdown from the GUESTS section of an Airbnb email, e.g.
+/// Parse the guest breakdown from the GUESTS section of a platform email, e.g.
 /// ```text
 /// GUESTS
 ///
@@ -379,7 +379,7 @@ HM4S2ZTZZX
         assert!(result.is_none());
     }
 
-    /// Plaintext body of an Airbnb "Reservation reminder" email, after Gmail has
+    /// Plaintext body of a platform "Reservation reminder" email, after the mail transport has
     /// decoded the quoted-printable transfer encoding. Structure matches the real
     /// template (blank padding lines around the table, U+202F before AM/PM); guest
     /// name, dates and confirmation code are fabricated.

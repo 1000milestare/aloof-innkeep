@@ -8,7 +8,7 @@ use crate::models::Config;
 use anyhow::Result;
 use std::collections::{BTreeSet, HashMap};
 
-pub const AIRBNB_SENDER: &str = "automated@airbnb.com";
+pub const PLATFORM_SENDER: &str = "automated@airbnb.com";
 
 /// One email, reduced to what the sync needs.
 #[derive(Debug, Clone)]
@@ -241,16 +241,16 @@ pub async fn cancelled_ids(config: &Config) -> Result<BTreeSet<String>> {
     cancelled_ids_with(config, &kv).await
 }
 
-/// Reservation codes named by Airbnb cancellation subjects in these mails.
+/// Reservation codes named by platform cancellation subjects in these mails.
 pub fn cancelled_codes(mails: &[Mail]) -> BTreeSet<String> {
     mails
         .iter()
-        .filter(|m| m.from == AIRBNB_SENDER)
+        .filter(|m| m.from == PLATFORM_SENDER)
         .filter_map(|m| mail_parse::parse_cancellation_subject(&m.subject))
         .collect()
 }
 
-/// Check-in and checkout per reservation. Airbnb reminders come from Airbnb;
+/// Check-in and checkout per reservation. Reminders come from the platform;
 /// commands come from the owner. A reservation with neither is absent from the
 /// result, so the caller uses the config defaults.
 pub fn reservation_times(
@@ -272,7 +272,7 @@ pub fn reservation_times(
         let mut commands: Vec<(i64, TimeCommand)> = Vec::new();
 
         for mail in mails {
-            if mail.from == AIRBNB_SENDER {
+            if mail.from == PLATFORM_SENDER {
                 if let Some(times) = mail_parse::parse_times_from_email(&mail.text, rid) {
                     reminders.push((mail.received_ms, times));
                 }
@@ -286,14 +286,6 @@ pub fn reservation_times(
                     TimeCommand::CheckIn(_) => !std::mem::replace(&mut seen_in, true),
                     TimeCommand::CheckOut(_) => !std::mem::replace(&mut seen_out, true),
                 });
-                for c in &found {
-                    tracing::info!(
-                        "{}: command {:?} received at {} ms",
-                        rid,
-                        c,
-                        mail.received_ms
-                    );
-                }
                 commands.extend(found.into_iter().map(|c| (mail.received_ms, c)));
             } else if !mail_parse::parse_time_commands(&mail.text, rid).is_empty() {
                 tracing::warn!(
@@ -351,7 +343,7 @@ mod tests {
     }
 
     #[test]
-    fn times_come_from_owner_and_airbnb_only() {
+    fn times_come_from_owner_and_platform_only() {
         let mails = vec![
             Mail {
                 from: "owner@gmail.com".into(),
@@ -389,10 +381,10 @@ mod tests {
     }
 
     #[test]
-    fn cancellations_only_from_airbnb() {
+    fn cancellations_only_from_platform() {
         let mails = vec![
             Mail {
-                from: AIRBNB_SENDER.into(),
+                from: PLATFORM_SENDER.into(),
                 subject: "Canceled: Reservation HMTEST12345 for Sep 1".into(),
                 received_ms: 1,
                 text: String::new(),

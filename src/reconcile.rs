@@ -15,7 +15,7 @@ pub const TOLERANCE_MINUTES: i64 = 1;
 /// An ICS-expected event whose Google Calendar counterpart has different
 /// checkin/checkout times.
 pub struct Mismatch<'a> {
-    /// The Airbnb reservation ID (shared key between ICS and GCal).
+    /// The booking ID (shared key between ICS and GCal).
     pub reservation_id: &'a str,
     /// What the ICS feed says it should be (source of truth).
     pub expected: &'a CalendarEvent,
@@ -43,7 +43,7 @@ impl ReconcileReport<'_> {
 }
 
 /// Compare ICS-expected events against what's on Google Calendar, matched
-/// by the Airbnb reservation ID (`expected.reservation_id` against
+/// by the booking ID (`expected.reservation_id` against
 /// `gcal.booking_id`, which `list_bookable_events` extracts from the
 /// event description).
 pub fn reconcile<'a>(
@@ -123,9 +123,9 @@ impl std::fmt::Display for CancellationGuard {
     }
 }
 
-/// Calendar events for Airbnb reservations that are no longer in the ICS feed.
+/// Calendar events for bookings that are no longer in the ICS feed.
 ///
-/// Only events carrying an Airbnb reservation ID (`booking_id`) are candidates,
+/// Only events carrying a booking ID (`booking_id`) are candidates,
 /// so manually entered events (e.g. other platforms) are never treated as
 /// cancellations. `gcal` is expected to hold future events only.
 pub fn plan_cancellations<'a>(
@@ -135,18 +135,18 @@ pub fn plan_cancellations<'a>(
     let live: std::collections::HashSet<&str> =
         expected.iter().map(|e| e.reservation_id.as_str()).collect();
 
-    let airbnb_events: Vec<&CalendarEvent> =
+    let booking_events: Vec<&CalendarEvent> =
         gcal.iter().filter(|e| e.booking_id.is_some()).collect();
 
-    let cancelled: Vec<&CalendarEvent> = airbnb_events
+    let cancelled: Vec<&CalendarEvent> = booking_events
         .iter()
         .copied()
         .filter(|e| !live.contains(e.booking_id.as_deref().unwrap_or("")))
         .collect();
 
-    if expected.is_empty() && !airbnb_events.is_empty() {
+    if expected.is_empty() && !booking_events.is_empty() {
         return Err(CancellationGuard::EmptyFeed {
-            calendar_reservations: airbnb_events.len(),
+            calendar_reservations: booking_events.len(),
         });
     }
     if cancelled.len() > MAX_CANCELLATIONS_PER_RUN {
@@ -178,16 +178,16 @@ mod tests {
     }
 
     /// Simulate a Google Calendar event: `reservation_id` is the GCal event
-    /// id (distinct from the Airbnb id), `booking_id` is the Airbnb id
+    /// id (distinct from the platform id), `booking_id` is the platform id
     /// extracted from the description, same as `list_bookable_events`.
     fn gcal_event(
         gcal_id: &str,
-        airbnb_id: &str,
+        booking_id: &str,
         checkin_hour: u32,
         checkout_hour: u32,
     ) -> CalendarEvent {
         CalendarEvent {
-            title: format!("Reserved: {}", airbnb_id),
+            title: format!("Reserved: {}", booking_id),
             description: String::new(),
             checkin: Utc
                 .with_ymd_and_hms(2026, 11, 2, checkin_hour, 0, 0)
@@ -196,7 +196,7 @@ mod tests {
                 .with_ymd_and_hms(2026, 11, 5, checkout_hour, 0, 0)
                 .unwrap(),
             reservation_id: gcal_id.to_string(),
-            booking_id: Some(airbnb_id.to_string()),
+            booking_id: Some(booking_id.to_string()),
         }
     }
 
@@ -275,7 +275,7 @@ mod tests {
     }
 
     #[test]
-    fn manual_events_without_airbnb_id_are_never_cancelled() {
+    fn manual_events_without_booking_id_are_never_cancelled() {
         let expected = vec![event("KEEP1", 23, 18)];
         let mut manual = gcal_event("g9", "X", 23, 18);
         manual.booking_id = None;
