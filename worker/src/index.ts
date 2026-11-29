@@ -8,7 +8,7 @@ export interface Env {
   MAIL: KVNamespace; // KV binding (wrangler.toml)
   OWNER_EMAILS?: string; // secret: comma-separated owner addresses
   FORWARD_TO: string; // secret: verified destination for the human copy
-  AIRBNB_SENDER: string; // "automated@airbnb.com"
+  PLATFORM_SENDER: string; // "automated@airbnb.com"
   GITHUB_REPO: string;
   GITHUB_WORKFLOW: string;
   GITHUB_REF: string;
@@ -48,24 +48,24 @@ export function dkimAligned(authResults: string | null, senderDomain: string): b
   return false;
 }
 
-export type Kind = "owner" | "airbnb";
+export type Kind = "owner" | "platform";
 
 /**
  * Identify a trusted sender from the From header. The envelope sender is not used:
- * for Airbnb it is a bounce address, not the From address.
+ * for the platform it is a bounce address, not the From address.
  */
 export function classify(
   headerFrom: string | null,
   authResults: string | null,
   owners: string[],
-  airbnbSender: string,
+  platformSender: string,
 ): { ok: true; kind: Kind } | { ok: false; reason: string } {
   const sender = headerFrom ? bareAddress(headerFrom) : "";
   const domain = sender.split("@")[1] ?? "";
   if (!sender || !domain) return { ok: false, reason: "no usable From header" };
 
   let kind: Kind;
-  if (sender === airbnbSender.toLowerCase()) kind = "airbnb";
+  if (sender === platformSender.toLowerCase()) kind = "platform";
   else if (owners.includes(sender)) kind = "owner";
   else return { ok: false, reason: `sender not on the list: ${sender}` };
 
@@ -96,7 +96,7 @@ export default {
       message.headers.get("from"),
       message.headers.get("authentication-results"), // first one only: added by Cloudflare
       parseList(env.OWNER_EMAILS ?? ""),
-      env.AIRBNB_SENDER,
+      env.PLATFORM_SENDER,
     );
 
     // Store and dispatch only for trusted mail. Errors are logged, never thrown.

@@ -176,12 +176,12 @@ impl GoogleCalendarClient {
             }
 
             let id = item["id"].as_str().unwrap_or("unknown").to_string();
-            let airbnb_id = event_filter::extract_airbnb_id(&description);
+            let booking_id = event_filter::extract_booking_id(&description);
 
             tracing::debug!(
-                "Accepted: \"{}\" | airbnb_id: {:?} | phone: {:?} | gcal_id: {}",
+                "Accepted: \"{}\" | booking_id: {:?} | phone: {:?} | gcal_id: {}",
                 title,
-                airbnb_id,
+                booking_id,
                 phone,
                 id
             );
@@ -190,7 +190,7 @@ impl GoogleCalendarClient {
                 title,
                 description,
                 reservation_id: id,
-                booking_id: airbnb_id,
+                booking_id,
                 checkin: start_utc,
                 checkout: end_utc,
             });
@@ -333,10 +333,10 @@ impl GoogleCalendarClient {
     /// if they have drifted (for example after a checkout-time change).
     pub async fn upsert_cleaning_buffer(
         &self,
-        airbnb_id: &str,
+        booking_id: &str,
         buffer: &CalendarEvent,
     ) -> Result<String> {
-        let ical_uid = buffer_ical_uid(airbnb_id);
+        let ical_uid = buffer_ical_uid(booking_id);
 
         let Some(existing) = self.find_event_by_ical_uid(&ical_uid).await? else {
             return self
@@ -357,7 +357,7 @@ impl GoogleCalendarClient {
             return Ok(id);
         }
 
-        tracing::info!("Updating cleaning buffer times for {}", airbnb_id);
+        tracing::info!("Updating cleaning buffer times for {}", booking_id);
         let url = format!(
             "https://www.googleapis.com/calendar/v3/calendars/{}/events/{}",
             urlencoding::encode(&self.calendar_id),
@@ -383,9 +383,9 @@ impl GoogleCalendarClient {
     }
 
     /// Remove the cleaning buffer for a booking, if one exists. Missing is fine.
-    pub async fn delete_cleaning_buffer(&self, airbnb_id: &str) -> Result<()> {
+    pub async fn delete_cleaning_buffer(&self, booking_id: &str) -> Result<()> {
         if let Some(existing) = self
-            .find_event_by_ical_uid(&buffer_ical_uid(airbnb_id))
+            .find_event_by_ical_uid(&buffer_ical_uid(booking_id))
             .await?
         {
             if let Some(id) = existing["id"].as_str() {
@@ -395,7 +395,7 @@ impl GoogleCalendarClient {
         Ok(())
     }
 
-    /// Delete a Google Calendar event by its Google event ID (not the Airbnb
+    /// Delete a Google Calendar event by its Google event ID (not the booking
     /// reservation ID). A 404/410 (already gone) counts as success so retries
     /// after a partial failure are safe.
     pub async fn delete_event(&self, gcal_event_id: &str) -> Result<()> {

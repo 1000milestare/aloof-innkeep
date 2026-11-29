@@ -18,31 +18,31 @@ use chrono::Duration;
 
 /// iCalUID for a booking's cleaning buffer. Distinct from the booking's own
 /// `<id>@airbnb-sync.local` so the two can be looked up independently.
-pub fn buffer_ical_uid(airbnb_id: &str) -> String {
-    format!("{}-buffer@airbnb-sync.local", airbnb_id)
+pub fn buffer_ical_uid(booking_id: &str) -> String {
+    format!("{}-buffer@airbnb-sync.local", booking_id)
 }
 
 /// Build the cleaning-buffer event for a booking: from checkout for `hours`.
 /// Returns `None` when the buffer is disabled (`hours == 0`) or the booking
-/// has no Airbnb ID.
+/// has no booking ID.
 pub fn cleaning_buffer_for(booking: &CalendarEvent, hours: u32) -> Option<CalendarEvent> {
     if hours == 0 {
         return None;
     }
-    let airbnb_id = booking.booking_id.as_deref()?;
+    let booking_id = booking.booking_id.as_deref()?;
     Some(CalendarEvent {
-        title: format!("Cleaning buffer ({})", airbnb_id),
+        title: format!("Cleaning buffer ({})", booking_id),
         description: "Post-checkout cleaning buffer. Not a guest booking.".to_string(),
         checkin: booking.checkout,
         checkout: booking.checkout + Duration::hours(i64::from(hours)),
-        reservation_id: buffer_ical_uid(airbnb_id),
+        reservation_id: buffer_ical_uid(booking_id),
         booking_id: None,
     })
 }
 
 /// Describe every booking whose cleaning buffer would run into another booking's
 /// check-in. Such a turnover cannot be cleaned in time, so it needs a human
-/// decision. Only bookings with an Airbnb ID are compared.
+/// decision. Only bookings with a booking ID are compared.
 pub fn turnover_conflicts(bookings: &[CalendarEvent], hours: u32) -> Vec<String> {
     if hours == 0 {
         return Vec::new();

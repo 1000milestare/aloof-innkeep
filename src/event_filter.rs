@@ -11,11 +11,11 @@ lazy_static! {
     // All remaining HTML tags
     static ref HTML_TAG_REGEX: Regex = Regex::new(r"<[^>]+>").unwrap();
 
-    // Airbnb reservation ID in URL: /details/HMXXXXXXXX or itinerary?code=HMXXXXXXXX
-    static ref AIRBNB_ID_REGEX: Regex = Regex::new(r"(?:details|code)[=/]([A-Z0-9]{8,})").unwrap();
+    // Booking ID in URL: /details/HMXXXXXXXX or itinerary?code=HMXXXXXXXX
+    static ref BOOKING_ID_REGEX: Regex = Regex::new(r"(?:details|code)[=/]([A-Z0-9]{8,})").unwrap();
 
-    // Airbnb native format (from their ICS/API): "Phone Number (Last 4 Digits): 2250"
-    static ref PHONE_AIRBNB_REGEX: Regex = Regex::new(r"Phone\s+Number\s*\(.*?\):\s*(\d{4})").unwrap();
+    // Platform native format (from their ICS/API): "Phone Number (Last 4 Digits): 2250"
+    static ref PHONE_PLATFORM_REGEX: Regex = Regex::new(r"Phone\s+Number\s*\(.*?\):\s*(\d{4})").unwrap();
     // Our own sync-created format: "Phone (Last 4): 4500"
     static ref PHONE_OWN_REGEX: Regex = Regex::new(r"Phone\s*\(Last\s*4\):\s*(\d{4})").unwrap();
     // Generic format for manually created events: "Phone: 5839" or "phone: 5839"
@@ -42,10 +42,10 @@ pub fn strip_html(input: &str) -> String {
     s.to_string()
 }
 
-/// Extract phone using Airbnb format: "Phone Number (Last 4 Digits): XXXX"
-pub fn extract_phone_airbnb_format(description: &str) -> Option<String> {
+/// Extract phone using platform format: "Phone Number (Last 4 Digits): XXXX"
+pub fn extract_phone_platform_format(description: &str) -> Option<String> {
     let plain = strip_html(description);
-    PHONE_AIRBNB_REGEX
+    PHONE_PLATFORM_REGEX
         .captures(&plain)
         .and_then(|caps| caps.get(1))
         .map(|m| m.as_str().to_string())
@@ -78,12 +78,12 @@ pub fn extract_phone_from_title(title: &str) -> Option<String> {
 }
 
 /// Extract phone from multiple sources in priority order:
-/// 1. Description: "Phone Number (Last 4 Digits): XXXX" (Airbnb native ICS format)
+/// 1. Description: "Phone Number (Last 4 Digits): XXXX" (platform native ICS format)
 /// 2. Description: "Phone (Last 4): XXXX"              (our sync-created format)
 /// 3. Description: "Phone: XXXX"                       (manually created events)
 /// 4. Title: "-XXXX"                                   (title suffix)
 pub fn extract_phone(description: &str, title: &str) -> Option<String> {
-    extract_phone_airbnb_format(description)
+    extract_phone_platform_format(description)
         .or_else(|| extract_phone_own_format(description))
         .or_else(|| extract_phone_generic_format(description))
         .or_else(|| extract_phone_from_title(title))
@@ -95,13 +95,13 @@ pub fn is_bookable_event(description: &str, title: &str) -> bool {
     extract_phone(description, title).is_some()
 }
 
-/// Extract Airbnb reservation ID from description.
+/// Extract booking ID from description.
 /// Searches the raw text (before HTML stripping) since the URL may be in an href attribute.
 /// Handles both URL formats:
 ///   - /hosting/reservations/details/HMXXXXXXXX
 ///   - /reservation/itinerary?code=HMXXXXXXXX
-pub fn extract_airbnb_id(description: &str) -> Option<String> {
-    AIRBNB_ID_REGEX
+pub fn extract_booking_id(description: &str) -> Option<String> {
+    BOOKING_ID_REGEX
         .captures(description)
         .and_then(|caps| caps.get(1))
         .map(|m| m.as_str().to_string())
@@ -136,18 +136,24 @@ mod tests {
         assert_eq!(strip_html(r"a\;b"), "a;b");
     }
 
-    // ============ Airbnb format (HTML-wrapped) ============
+    // ============ Platform format (HTML-wrapped) ============
 
     #[test]
-    fn test_extract_phone_airbnb_html() {
+    fn test_extract_phone_platform_html() {
         let desc = r#"Reservation URL: <a href="https://none">none</a><br>Phone Number (Last 4 Digits): 2250<br>Notes: test"#;
-        assert_eq!(extract_phone_airbnb_format(desc), Some("2250".to_string()));
+        assert_eq!(
+            extract_phone_platform_format(desc),
+            Some("2250".to_string())
+        );
     }
 
     #[test]
-    fn test_extract_phone_airbnb_plain() {
+    fn test_extract_phone_platform_plain() {
         let desc = "Guest: Andy\nPhone Number (Last 4 Digits): 2250";
-        assert_eq!(extract_phone_airbnb_format(desc), Some("2250".to_string()));
+        assert_eq!(
+            extract_phone_platform_format(desc),
+            Some("2250".to_string())
+        );
     }
 
     // ============ Generic format ============
@@ -204,8 +210,8 @@ mod tests {
     }
 
     #[test]
-    fn test_extract_phone_own_format_not_matched_by_airbnb() {
-        // Should fall through airbnb format and be caught by own format
+    fn test_extract_phone_own_format_not_matched_by_platform() {
+        // Should fall through platform format and be caught by own format
         let desc = "Airbnb Reservation: HM2W4NC5JZ\n\nReservation URL: https://www.airbnb.com/hosting/reservations/details/HM2W4NC5JZ\nPhone (Last 4): 6701";
         assert_eq!(
             extract_phone(desc, "Reserved: HM2W4NC5JZ"),
@@ -241,7 +247,7 @@ mod tests {
     // ============ Combined / priority ============
 
     #[test]
-    fn test_extract_phone_airbnb_beats_generic() {
+    fn test_extract_phone_platform_beats_generic() {
         let desc = "Phone Number (Last 4 Digits): 1111\nPhone: 2222";
         assert_eq!(extract_phone(desc, ""), Some("1111".to_string()));
     }
@@ -282,36 +288,36 @@ mod tests {
     }
 
     #[test]
-    fn test_extract_phone_airbnb_synced_event() {
+    fn test_extract_phone_platform_synced_event() {
         let desc = r#"Reservation URL: <a href="https://www.google.com/url?q=https://www.airbnb.com/hosting/reservations/details/HMQ5T845CQ&amp;sa=D">https://www.airbnb.com/hosting/reservations/details/HMQ5T845CQ</a>
 Phone Number (Last 4 Digits): 0447"#;
         assert_eq!(extract_phone(desc, "Reserved"), Some("0447".to_string()));
     }
 
-    // ============ extract_airbnb_id ============
+    // ============ extract_booking_id ============
 
     #[test]
-    fn test_extract_airbnb_id_details_url() {
+    fn test_extract_booking_id_details_url() {
         let desc = r#"Reservation URL: <a href="https://www.airbnb.com/hosting/reservations/details/HMQ5T845CQ">link</a>"#;
-        assert_eq!(extract_airbnb_id(desc), Some("HMQ5T845CQ".to_string()));
+        assert_eq!(extract_booking_id(desc), Some("HMQ5T845CQ".to_string()));
     }
 
     #[test]
-    fn test_extract_airbnb_id_itinerary_url() {
+    fn test_extract_booking_id_itinerary_url() {
         let desc = "Reservation URL: https://www.airbnb.com/reservation/itinerary?code=HMFN8KMXYE\nPhone Number (Last 4 Digits): 0472";
-        assert_eq!(extract_airbnb_id(desc), Some("HMFN8KMXYE".to_string()));
+        assert_eq!(extract_booking_id(desc), Some("HMFN8KMXYE".to_string()));
     }
 
     #[test]
-    fn test_extract_airbnb_id_google_redirect() {
+    fn test_extract_booking_id_google_redirect() {
         // URL wrapped in Google redirect with \; escapes
         let desc = r#"Reservation URL: <a href="https://www.google.com/url?q=https://www.airbnb.com/hosting/reservations/details/HM883WWNPM&amp\;sa=D">link</a>\nPhone Number (Last 4 Digits): 8006"#;
-        assert_eq!(extract_airbnb_id(desc), Some("HM883WWNPM".to_string()));
+        assert_eq!(extract_booking_id(desc), Some("HM883WWNPM".to_string()));
     }
 
     #[test]
-    fn test_extract_airbnb_id_none() {
-        assert_eq!(extract_airbnb_id("No URL here"), None);
+    fn test_extract_booking_id_none() {
+        assert_eq!(extract_booking_id("No URL here"), None);
     }
 
     // ============ is_bookable_event ============

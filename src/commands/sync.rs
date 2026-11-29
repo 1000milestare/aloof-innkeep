@@ -192,12 +192,12 @@ pub async fn sync_command(
                 Err(e) => crate::fail!("{}: ✗ {}", label, e),
             }
 
-            if let (Some(airbnb_id), Some(buffer)) = (
+            if let (Some(booking_id), Some(buffer)) = (
                 event.booking_id.as_deref(),
                 cleaning_buffer_for(&event, hours),
             ) {
                 match google_client
-                    .upsert_cleaning_buffer(airbnb_id, &buffer)
+                    .upsert_cleaning_buffer(booking_id, &buffer)
                     .await
                 {
                     Ok(_) => tracing::info!(
@@ -244,7 +244,7 @@ mod tests {
             "5 adults",
         );
         assert_eq!(
-            crate::event_filter::extract_airbnb_id(&desc).as_deref(),
+            crate::event_filter::extract_booking_id(&desc).as_deref(),
             Some("HMABC12345")
         );
         assert_eq!(

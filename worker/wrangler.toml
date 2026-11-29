@@ -10,7 +10,7 @@ binding = "MAIL"
 id = "REPLACE_WITH_KV_NAMESPACE_ID"
 
 [vars]
-AIRBNB_SENDER = "automated@airbnb.com"
+PLATFORM_SENDER = "automated@airbnb.com"
 GITHUB_REPO = "1000milestare/aloof-innkeep"
 GITHUB_WORKFLOW = "run.yml"
 GITHUB_REF = "main"

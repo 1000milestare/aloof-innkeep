@@ -186,7 +186,7 @@ impl SeamClient {
         SeamClient { api_key, device_id }
     }
 
-    /// The name used for the Seam access code — Airbnb reservation ID when available,
+    /// The name used for the Seam access code — booking ID when available,
     /// otherwise the Google Calendar event ID.
     fn code_name(event: &CalendarEvent) -> &str {
         event.booking_id.as_deref().unwrap_or(&event.reservation_id)
