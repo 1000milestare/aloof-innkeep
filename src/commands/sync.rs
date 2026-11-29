@@ -42,7 +42,7 @@ pub async fn sync_command(
         tracing::info!("DRY RUN — no events will be created");
     }
 
-    let ics_content = ics::fetch_ics(&config.ics_url).await?;
+    let ics_content = ics::fetch_ics(&config.property_calendar_url).await?;
     let reservations = ics::parse_reservations(&ics_content)?;
 
     // First pass: build events with default times
