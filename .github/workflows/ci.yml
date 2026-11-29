@@ -104,6 +104,6 @@ jobs:
           {
             echo "## Worker coverage"
             echo '```'
-            node --test --experimental-test-coverage --experimental-strip-types test/*.test.ts 2>&1 | grep -E "^# (file|src|index|all files|-)" | grep -v -- "-----"
+            node --test --experimental-test-coverage --experimental-strip-types test/*.test.ts 2>&1 | grep -E "^# +(file|src|index|all files)"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
