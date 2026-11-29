@@ -151,3 +151,22 @@ pub async fn create_codes_command(
     tracing::info!("✓ Code creation complete");
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn range_shows_checkin_and_checkout_in_local_time() {
+        use chrono::TimeZone;
+        let event = CalendarEvent {
+            title: String::new(),
+            description: String::new(),
+            checkin: chrono::Utc.with_ymd_and_hms(2026, 7, 4, 22, 0, 0).unwrap(),
+            checkout: chrono::Utc.with_ymd_and_hms(2026, 7, 6, 17, 0, 0).unwrap(),
+            reservation_id: String::new(),
+            booking_id: None,
+        };
+        assert_eq!(fmt_range(&event), "2026-07-04 15:00 → 2026-07-06 10:00");
+    }
+}

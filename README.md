@@ -1,5 +1,7 @@
 # aloof-innkeep
 
+[![Coverage](https://coveralls.io/repos/github/1000milestare/aloof-innkeep/badge.svg?branch=main)](https://coveralls.io/github/1000milestare/aloof-innkeep?branch=main)
+
 Syncs a vacation rental ICS calendar to Google Calendar and creates Seam smart lock codes for each booking. Optionally reads reminder emails and owner commands from a Cloudflare Email Worker to get per-reservation check-in/checkout times.
 
 ## How it works

@@ -107,3 +107,13 @@ pub async fn seam_audit_command(config: &Config) -> Result<(), Box<dyn std::erro
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_time_is_shown_as_a_dash() {
+        assert_eq!(fmt_dt(None), "-");
+    }
+}
