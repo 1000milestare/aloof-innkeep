@@ -144,6 +144,9 @@ pub async fn fetch_kv_mail(cfg: &KvConfig) -> Result<Vec<Mail>> {
 
 /// Stored mail from Cloudflare KV, read once per run. Empty if KV isn't configured.
 pub async fn load_kv(config: &Config) -> Result<Vec<Mail>> {
+    if !source_enabled(config, "cloudflare") {
+        return Ok(Vec::new());
+    }
     let Some(kv) = KvConfig::from_config(config) else {
         return Ok(Vec::new());
     };
@@ -164,7 +167,7 @@ pub async fn collect_with(
 ) -> Result<Vec<Mail>> {
     // A failing Gmail source is counted but never discards the Cloudflare mail.
     let mut mails = kv.to_vec();
-    if gmail_configured(config) {
+    if source_enabled(config, "gmail") {
         match gmail::fetch_mail_for_reservations(
             &config.gmail_client_id,
             &config.gmail_client_secret,
@@ -189,7 +192,7 @@ pub async fn collect_with(
 pub async fn cancelled_ids_with(config: &Config, kv: &[Mail]) -> Result<BTreeSet<String>> {
     // A failing Gmail source is counted but never drops the Cloudflare cancellations.
     let mut ids = cancelled_codes(kv);
-    if gmail_configured(config) {
+    if source_enabled(config, "gmail") {
         match gmail::fetch_cancelled_reservation_ids(
             &config.gmail_client_id,
             &config.gmail_client_secret,
@@ -214,10 +217,9 @@ pub async fn cancelled_ids(config: &Config) -> Result<BTreeSet<String>> {
     cancelled_ids_with(config, &kv).await
 }
 
-pub fn gmail_configured(config: &Config) -> bool {
-    !config.gmail_client_id.is_empty()
-        && !config.gmail_client_secret.is_empty()
-        && !config.gmail_refresh_token.is_empty()
+/// Whether a connector is switched on in MAIL_SOURCES.
+pub fn source_enabled(config: &Config, name: &str) -> bool {
+    config.mail_sources.iter().any(|s| s == name)
 }
 
 /// Reservation codes named by Airbnb cancellation subjects in these mails.
