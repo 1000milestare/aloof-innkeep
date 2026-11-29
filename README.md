@@ -36,7 +36,7 @@ Copy `.env.example` to `.env` and fill in:
 # File path OR inline JSON (for CI/CD, paste the full JSON as the value)
 GOOGLE_SERVICE_ACCOUNT_JSON=./service-account-key.json
 GOOGLE_CALENDAR_ID=your-calendar-id@group.calendar.google.com
-ICS_URL=https://www.airbnb.com/calendar/ical/...
+PROPERTY_CALENDAR_URL=https://www.airbnb.com/calendar/ical/...
 CHECKIN_TIME=15:00
 CHECKOUT_TIME=10:00
 LOG_FILE=./innkeep.log
