@@ -144,7 +144,7 @@ pub async fn fetch_kv_mail(cfg: &KvConfig) -> Result<Vec<Mail>> {
 
 /// Stored mail from Cloudflare KV, read once per run. Empty if KV isn't configured.
 pub async fn load_kv(config: &Config) -> Result<Vec<Mail>> {
-    if !source_enabled(config, "cloudflare") {
+    if !active_connectors(config).contains(&Connector::Cloudflare) {
         return Ok(Vec::new());
     }
     let Some(kv) = KvConfig::from_config(config) else {
@@ -158,28 +158,91 @@ pub async fn load_kv(config: &Config) -> Result<Vec<Mail>> {
     Ok(stored)
 }
 
-/// Mail from every configured source for these reservations. `kv` is mail already
-/// read by `load_kv`, so a run reads KV only once.
+/// A place mail can come from. Every connector returns the same `Mail` records, or
+/// cancellation codes, so nothing else in the code asks where a message came from.
+/// Adding a source means a variant here plus its two methods.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Connector {
+    Cloudflare,
+    Gmail,
+}
+
+impl Connector {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Cloudflare => "cloudflare",
+            Self::Gmail => "gmail",
+        }
+    }
+
+    /// Mail for these reservations. `kv` is the Cloudflare mail already read this run,
+    /// so the store is read once however many connectors use it.
+    async fn mail(
+        self,
+        config: &Config,
+        reservation_ids: &[String],
+        kv: &[Mail],
+    ) -> Result<Vec<Mail>> {
+        match self {
+            Self::Cloudflare => Ok(kv.to_vec()),
+            Self::Gmail => {
+                gmail::fetch_mail_for_reservations(
+                    &config.gmail_client_id,
+                    &config.gmail_client_secret,
+                    &config.gmail_refresh_token,
+                    &config.command_sender,
+                    reservation_ids,
+                )
+                .await
+            }
+        }
+    }
+
+    /// Reservation codes named by cancellation mail from this connector.
+    async fn cancellations(self, config: &Config, kv: &[Mail]) -> Result<BTreeSet<String>> {
+        match self {
+            Self::Cloudflare => Ok(cancelled_codes(kv)),
+            Self::Gmail => {
+                gmail::fetch_cancelled_reservation_ids(
+                    &config.gmail_client_id,
+                    &config.gmail_client_secret,
+                    &config.gmail_refresh_token,
+                    crate::commands::cancel::CANCELLATION_LOOKBACK_DAYS,
+                )
+                .await
+            }
+        }
+    }
+}
+
+/// Connectors switched on in MAIL_SOURCES, in the order they were listed.
+pub fn active_connectors(config: &Config) -> Vec<Connector> {
+    config
+        .mail_sources
+        .iter()
+        .filter_map(|name| match name.as_str() {
+            "cloudflare" => Some(Connector::Cloudflare),
+            "gmail" => Some(Connector::Gmail),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Mail from every active connector for these reservations. `kv` is the Cloudflare
+/// mail already read by `load_kv`. A failing connector is counted, and the others'
+/// results are still used.
 pub async fn collect_with(
     config: &Config,
     reservation_ids: &[String],
     kv: &[Mail],
 ) -> Result<Vec<Mail>> {
-    // A failing Gmail source is counted but never discards the Cloudflare mail.
-    let mut mails = kv.to_vec();
-    if source_enabled(config, "gmail") {
-        match gmail::fetch_mail_for_reservations(
-            &config.gmail_client_id,
-            &config.gmail_client_secret,
-            &config.gmail_refresh_token,
-            &config.command_sender,
-            reservation_ids,
-        )
-        .await
-        {
+    let mut mails = Vec::new();
+    for connector in active_connectors(config) {
+        match connector.mail(config, reservation_ids, kv).await {
             Ok(found) => mails.extend(found),
             Err(e) => crate::fail!(
-                "✗ Gmail mail lookup failed, using Cloudflare mail only: {}",
+                "✗ {} mail lookup failed, using other sources only: {}",
+                connector.name(),
                 e
             ),
         }
@@ -187,23 +250,16 @@ pub async fn collect_with(
     Ok(mails)
 }
 
-/// Reservation codes named by cancellation emails from every configured source.
-/// `kv` is mail already read by `load_kv`.
+/// Reservation codes named by cancellation mail from every active connector.
+/// `kv` is the Cloudflare mail already read by `load_kv`.
 pub async fn cancelled_ids_with(config: &Config, kv: &[Mail]) -> Result<BTreeSet<String>> {
-    // A failing Gmail source is counted but never drops the Cloudflare cancellations.
-    let mut ids = cancelled_codes(kv);
-    if source_enabled(config, "gmail") {
-        match gmail::fetch_cancelled_reservation_ids(
-            &config.gmail_client_id,
-            &config.gmail_client_secret,
-            &config.gmail_refresh_token,
-            crate::commands::cancel::CANCELLATION_LOOKBACK_DAYS,
-        )
-        .await
-        {
+    let mut ids = BTreeSet::new();
+    for connector in active_connectors(config) {
+        match connector.cancellations(config, kv).await {
             Ok(found) => ids.extend(found),
             Err(e) => crate::fail!(
-                "✗ Gmail cancellation lookup failed, using Cloudflare only: {}",
+                "✗ {} cancellation lookup failed, using other sources only: {}",
+                connector.name(),
                 e
             ),
         }
@@ -215,11 +271,6 @@ pub async fn cancelled_ids_with(config: &Config, kv: &[Mail]) -> Result<BTreeSet
 pub async fn cancelled_ids(config: &Config) -> Result<BTreeSet<String>> {
     let kv = load_kv(config).await?;
     cancelled_ids_with(config, &kv).await
-}
-
-/// Whether a connector is switched on in MAIL_SOURCES.
-pub fn source_enabled(config: &Config, name: &str) -> bool {
-    config.mail_sources.iter().any(|s| s == name)
 }
 
 /// Reservation codes named by Airbnb cancellation subjects in these mails.
