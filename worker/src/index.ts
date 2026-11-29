@@ -6,7 +6,8 @@
 
 export interface Env {
   MAIL: KVNamespace; // KV binding (wrangler.toml)
-  OWNER_SENDERS: string; // secret: comma-separated owner addresses
+  OWNER_EMAILS?: string; // secret: comma-separated owner addresses
+  OWNER_SENDERS?: string; // old name, read until OWNER_EMAILS is set
   FORWARD_TO: string; // secret: verified destination for the human copy
   AIRBNB_SENDER: string; // "automated@airbnb.com"
   GITHUB_REPO: string;
@@ -95,7 +96,7 @@ export default {
     const check = classify(
       message.headers.get("from"),
       message.headers.get("authentication-results"), // first one only: added by Cloudflare
-      parseList(env.OWNER_SENDERS),
+      parseList(env.OWNER_EMAILS ?? env.OWNER_SENDERS ?? ""),
       env.AIRBNB_SENDER,
     );
 

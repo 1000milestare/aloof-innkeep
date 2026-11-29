@@ -190,7 +190,7 @@ impl Connector {
                     &config.gmail_client_id,
                     &config.gmail_client_secret,
                     &config.gmail_refresh_token,
-                    &config.command_sender,
+                    &config.owner_emails,
                     reservation_ids,
                 )
                 .await
@@ -288,11 +288,11 @@ pub fn cancelled_codes(mails: &[Mail]) -> BTreeSet<String> {
 pub fn reservation_times(
     mails: &[Mail],
     reservation_ids: &[String],
-    command_sender: &str,
+    owner_emails: &str,
     default_checkin: &str,
     default_checkout: &str,
 ) -> HashMap<String, ReservationTimes> {
-    let owners: Vec<String> = command_sender
+    let owners: Vec<String> = owner_emails
         .split(',')
         .map(bare_address)
         .filter(|s| !s.is_empty())
@@ -329,7 +329,7 @@ pub fn reservation_times(
                 commands.extend(found.into_iter().map(|c| (mail.received_ms, c)));
             } else if !gmail::parse_time_commands(&mail.text, rid).is_empty() {
                 tracing::warn!(
-                    "{}: command ignored, sender not in COMMAND_SENDER ({} configured)",
+                    "{}: command ignored, sender not in OWNER_EMAILS ({} configured)",
                     rid,
                     owners.len()
                 );

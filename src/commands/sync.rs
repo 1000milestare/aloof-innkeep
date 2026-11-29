@@ -72,7 +72,7 @@ pub async fn sync_command(
             let times_map = mailbox::reservation_times(
                 &mails,
                 &res_ids,
-                &config.command_sender,
+                &config.owner_emails,
                 &config.checkin_time,
                 &config.checkout_time,
             );
