@@ -149,6 +149,20 @@ pub fn audit_codes<'a>(
     report
 }
 
+/// The device's access codes as read at one point in a run.
+pub struct CodeSnapshot(Vec<serde_json::Value>);
+
+impl CodeSnapshot {
+    /// The code on the device that belongs to this event, if any.
+    pub fn find(&self, event: &CalendarEvent) -> Option<ExistingCode> {
+        let name = SeamClient::code_name(event);
+        self.0
+            .iter()
+            .find(|c| c["name"].as_str() == Some(name))
+            .and_then(parse_existing_code)
+    }
+}
+
 /// Parse one entry from Seam's `access_codes/list` response.
 fn parse_existing_code(value: &serde_json::Value) -> Option<ExistingCode> {
     let parse_ts = |key: &str| {
@@ -305,13 +319,15 @@ impl SeamClient {
     }
 
     /// Find the access code on the device that belongs to this event, if any.
+    /// Makes one list call per event; use `snapshot` when checking many events.
     pub async fn find_existing_code(&self, event: &CalendarEvent) -> Result<Option<ExistingCode>> {
-        let name = Self::code_name(event);
-        let codes = self.get_access_codes().await?;
-        Ok(codes
-            .iter()
-            .find(|c| c["name"].as_str() == Some(name))
-            .and_then(parse_existing_code))
+        Ok(self.snapshot().await?.find(event))
+    }
+
+    /// Every access code on the device, read once. Look events up in it with
+    /// `CodeSnapshot::find` rather than calling the device once per event.
+    pub async fn snapshot(&self) -> Result<CodeSnapshot> {
+        Ok(CodeSnapshot(self.get_access_codes().await?))
     }
 
     async fn get_access_codes(&self) -> Result<Vec<serde_json::Value>> {
@@ -335,6 +351,27 @@ impl SeamClient {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn snapshot_finds_only_the_event_own_code() {
+        let event = CalendarEvent {
+            title: "Reserved".into(),
+            description: String::new(),
+            checkin: Utc::now(),
+            checkout: Utc::now(),
+            reservation_id: "gcal-1".into(),
+            booking_id: Some("HMTEST12345".into()),
+        };
+        let name = SeamClient::code_name(&event).to_string();
+        let snapshot = CodeSnapshot(vec![
+            json!({"access_code_id": "other", "name": "HMOTHER00001"}),
+            json!({"access_code_id": "mine", "name": name}),
+        ]);
+        assert_eq!(snapshot.find(&event).unwrap().access_code_id, "mine");
+
+        let empty = CodeSnapshot(vec![]);
+        assert!(empty.find(&event).is_none());
+    }
+
     use super::*;
     use chrono::{Duration, TimeZone};
 
