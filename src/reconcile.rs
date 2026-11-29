@@ -330,4 +330,24 @@ mod tests {
             MAX_CANCELLATIONS_PER_RUN
         );
     }
+
+    #[test]
+    fn empty_feed_guard_message_names_the_calendar_count() {
+        let msg = CancellationGuard::EmptyFeed {
+            calendar_reservations: 7,
+        }
+        .to_string();
+        assert!(msg.contains("calendar has 7"), "{msg}");
+        assert!(msg.contains("feed problem"), "{msg}");
+    }
+
+    #[test]
+    fn too_many_guard_message_names_found_and_limit() {
+        let msg = CancellationGuard::TooMany { found: 99 }.to_string();
+        assert!(msg.contains("99 cancellations"), "{msg}");
+        assert!(
+            msg.contains(&format!("limit {}", MAX_CANCELLATIONS_PER_RUN)),
+            "{msg}"
+        );
+    }
 }

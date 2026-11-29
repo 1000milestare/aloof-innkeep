@@ -92,3 +92,17 @@ pub async fn audit_command(config: &Config) -> Result<(), Box<dyn std::error::Er
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audit_times_are_shown_in_local_time() {
+        use chrono::TimeZone;
+        let winter = chrono::Utc
+            .with_ymd_and_hms(2026, 1, 15, 23, 30, 0)
+            .unwrap();
+        assert_eq!(fmt_dt(&winter), "2026-01-15 15:30");
+    }
+}

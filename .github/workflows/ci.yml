@@ -64,8 +64,8 @@ jobs:
       - name: Build release
         run: cargo build --release --verbose
 
-  # Reports line coverage in the run summary. It does not fail the build: the
-  # numbers are for watching trends, not a gate.
+  # Rust line coverage goes to Coveralls, which serves the README badge. The Worker
+  # table goes to the run summary. Nothing here fails the build.
   coverage:
     name: Coverage
     runs-on: ubuntu-latest
@@ -86,12 +86,19 @@ jobs:
 
       - name: Rust coverage
         run: |
+          cargo llvm-cov --lcov --output-path lcov.info
+          cargo llvm-cov report --summary-only 2>/dev/null | grep -E "^(Filename|TOTAL|[a-z_/]+\.rs)" > rust-summary.txt
           {
             echo "## Rust line coverage"
             echo '```'
-            cargo llvm-cov --summary-only 2>/dev/null | grep -E "^(Filename|TOTAL|[a-z_/]+\.rs)"
+            cat rust-summary.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload to Coveralls
+        uses: coverallsapp/github-action@v2
+        with:
+          file: lcov.info
 
       - uses: actions/setup-node@v7
         with:
@@ -101,9 +108,10 @@ jobs:
         working-directory: worker
         run: |
           npm ci
+          node --test --experimental-test-coverage --experimental-strip-types test/*.test.ts > worker-cov.txt 2>&1 || true
           {
             echo "## Worker coverage"
             echo '```'
-            node --test --experimental-test-coverage --experimental-strip-types test/*.test.ts 2>&1 | grep -E "^# +(file|src|index|all files)"
+            grep -E "^# +(file|src|index|all files)" worker-cov.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
