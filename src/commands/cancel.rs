@@ -20,9 +20,6 @@ use crate::tz::format_local;
 use crate::{google, ics, mailbox, models::Config, seam};
 use std::collections::HashSet;
 
-/// How far back cancellation emails are searched.
-pub const CANCELLATION_LOOKBACK_DAYS: u32 = 90;
-
 pub async fn cancel_command(
     config: &Config,
     dry_run: bool,
