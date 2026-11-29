@@ -100,7 +100,7 @@ pub async fn sync_command(
                             if let (Some(ci), Some(co)) = (new_checkin, new_checkout) {
                                 if ci != event.checkin || co != event.checkout {
                                     tracing::info!(
-                                        "Gmail override for {}: {} → {}",
+                                        "Time override for {}: {} → {}",
                                         event.reservation_id,
                                         times.checkin_time,
                                         times.checkout_time
