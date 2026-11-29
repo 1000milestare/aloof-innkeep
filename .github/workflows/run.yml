@@ -53,7 +53,7 @@ jobs:
         env:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           GOOGLE_CALENDAR_ID: ${{ secrets.GOOGLE_CALENDAR_ID }}
-          AIRBNB_ICS_URL: ${{ secrets.AIRBNB_ICS_URL }}
+          ICS_URL: ${{ secrets.ICS_URL }}
           SEAM_API_KEY: ${{ secrets.SEAM_API_KEY }}
           SEAM_DEVICE_ID: ${{ secrets.SEAM_DEVICE_ID }}
           GMAIL_CLIENT_ID: ${{ secrets.GMAIL_CLIENT_ID }}

@@ -52,7 +52,6 @@ GMAIL_CLIENT_SECRET=your-client-secret
 GMAIL_REFRESH_TOKEN=your-refresh-token
 ```
 
-> `AIRBNB_ICS_URL` is also accepted as a fallback for `ICS_URL`.
 
 ## Usage
 
