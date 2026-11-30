@@ -1,4 +1,4 @@
-use crate::models::CalendarEvent;
+use crate::models::{CalendarEvent, Endpoints};
 use anyhow::{anyhow, Result};
 use chrono::{DateTime, Utc};
 use serde_json::json;
@@ -9,6 +9,7 @@ const TIME_TOLERANCE_SECS: i64 = 60;
 pub struct SeamClient {
     api_key: String,
     device_id: String,
+    base: String,
 }
 
 /// An access code already present on the device, as reported by Seam.
@@ -71,6 +72,14 @@ pub fn plan_code_action(
 }
 
 /// Result of comparing every code on the device against the calendar.
+/// A calendar event whose lock code has drifted, and what drifted.
+#[derive(Debug)]
+pub struct DriftedEvent<'a> {
+    pub event: &'a CalendarEvent,
+    pub pin_differs: bool,
+    pub window_differs: bool,
+}
+
 #[derive(Debug, Default)]
 pub struct SeamAuditReport<'a> {
     /// Calendar events whose code exists and matches.
@@ -78,7 +87,7 @@ pub struct SeamAuditReport<'a> {
     /// Calendar events with a phone number but no code on the device.
     pub needs_create: Vec<&'a CalendarEvent>,
     /// Calendar events whose code has a drifted PIN and/or validity window.
-    pub needs_update: Vec<(&'a CalendarEvent, CodeAction)>,
+    pub needs_update: Vec<DriftedEvent<'a>>,
     /// Calendar events with no usable phone number, so no code can be derived.
     pub no_phone: Vec<&'a CalendarEvent>,
     /// Codes that have not started yet and match no calendar event: almost
@@ -124,7 +133,15 @@ pub fn audit_codes<'a>(
         match plan_code_action(existing, event, &pin) {
             CodeAction::Unchanged => report.in_sync.push(event),
             CodeAction::Create => report.needs_create.push(event),
-            update @ CodeAction::Update { .. } => report.needs_update.push((event, update)),
+            CodeAction::Update {
+                new_code,
+                new_times,
+                ..
+            } => report.needs_update.push(DriftedEvent {
+                event,
+                pin_differs: new_code.is_some(),
+                window_differs: new_times.is_some(),
+            }),
         }
     }
 
@@ -182,8 +199,12 @@ fn parse_existing_code(value: &serde_json::Value) -> Option<ExistingCode> {
 }
 
 impl SeamClient {
-    pub fn new(api_key: String, device_id: String) -> Self {
-        SeamClient { api_key, device_id }
+    pub fn new(api_key: String, device_id: String, endpoints: &Endpoints) -> Self {
+        SeamClient {
+            api_key,
+            device_id,
+            base: endpoints.seam.clone(),
+        }
     }
 
     /// The name used for the Seam access code — booking ID when available,
@@ -208,7 +229,7 @@ impl SeamClient {
 
         let client = reqwest::Client::new();
         let response = client
-            .post("https://connect.getseam.com/access_codes/create")
+            .post(format!("{}/access_codes/create", self.base))
             .header("Authorization", format!("Bearer {}", self.api_key))
             .json(&request_body)
             .send()
@@ -260,7 +281,7 @@ impl SeamClient {
 
         let client = reqwest::Client::new();
         let response = client
-            .post("https://connect.getseam.com/access_codes/update")
+            .post(format!("{}/access_codes/update", self.base))
             .header("Authorization", format!("Bearer {}", self.api_key))
             .json(&body)
             .send()
@@ -288,7 +309,7 @@ impl SeamClient {
     pub async fn delete_access_code(&self, access_code_id: &str) -> Result<()> {
         let client = reqwest::Client::new();
         let response = client
-            .post("https://connect.getseam.com/access_codes/delete")
+            .post(format!("{}/access_codes/delete", self.base))
             .header("Authorization", format!("Bearer {}", self.api_key))
             .json(&json!({ "access_code_id": access_code_id }))
             .send()
@@ -333,7 +354,7 @@ impl SeamClient {
     async fn get_access_codes(&self) -> Result<Vec<serde_json::Value>> {
         let client = reqwest::Client::new();
         let response = client
-            .post("https://connect.getseam.com/access_codes/list")
+            .post(format!("{}/access_codes/list", self.base))
             .header("Authorization", format!("Bearer {}", self.api_key))
             .json(&json!({ "device_id": &self.device_id }))
             .send()
@@ -437,35 +458,28 @@ mod tests {
         let (ci, co) = base_times();
         let ex = existing(Some("1234"), ci, co);
         let new_ci = ci + Duration::hours(2); // guest granted late checkin
-        match plan_code_action(Some(&ex), &event(new_ci, co), "1234") {
+        assert_eq!(
+            plan_code_action(Some(&ex), &event(new_ci, co), "1234"),
             CodeAction::Update {
-                access_code_id,
-                new_code,
-                new_times,
-            } => {
-                assert_eq!(access_code_id, "ac-1");
-                assert_eq!(new_code, None);
-                assert_eq!(new_times, Some((new_ci, co)));
+                access_code_id: "ac-1".to_string(),
+                new_code: None,
+                new_times: Some((new_ci, co)),
             }
-            other => panic!("expected Update, got {other:?}"),
-        }
+        );
     }
 
     #[test]
     fn changed_pin_updates_code_only() {
         let (ci, co) = base_times();
         let ex = existing(Some("1234"), ci, co);
-        match plan_code_action(Some(&ex), &event(ci, co), "9876") {
+        assert_eq!(
+            plan_code_action(Some(&ex), &event(ci, co), "9876"),
             CodeAction::Update {
-                new_code,
-                new_times,
-                ..
-            } => {
-                assert_eq!(new_code.as_deref(), Some("9876"));
-                assert_eq!(new_times, None);
+                access_code_id: "ac-1".to_string(),
+                new_code: Some("9876".to_string()),
+                new_times: None,
             }
-            other => panic!("expected Update, got {other:?}"),
-        }
+        );
     }
 
     #[test]
@@ -473,17 +487,14 @@ mod tests {
         let (ci, co) = base_times();
         let ex = existing(Some("1234"), ci, co);
         let new_co = co + Duration::hours(3);
-        match plan_code_action(Some(&ex), &event(ci, new_co), "9876") {
+        assert_eq!(
+            plan_code_action(Some(&ex), &event(ci, new_co), "9876"),
             CodeAction::Update {
-                new_code,
-                new_times,
-                ..
-            } => {
-                assert_eq!(new_code.as_deref(), Some("9876"));
-                assert_eq!(new_times, Some((ci, new_co)));
+                access_code_id: "ac-1".to_string(),
+                new_code: Some("9876".to_string()),
+                new_times: Some((ci, new_co)),
             }
-            other => panic!("expected Update, got {other:?}"),
-        }
+        );
     }
 
     #[test]
@@ -633,5 +644,228 @@ mod tests {
     #[test]
     fn entry_without_id_is_rejected() {
         assert!(parse_existing_code(&json!({ "code": "1234" })).is_none());
+    }
+}
+
+#[cfg(test)]
+mod mock_tests {
+    use super::SeamClient;
+    use crate::test_support::{booking, endpoints};
+    use chrono::{TimeZone, Utc};
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn client(server: &MockServer) -> SeamClient {
+        SeamClient::new("seam-key".into(), "device-1".into(), &endpoints(server))
+    }
+
+    fn json(status: u16, body: serde_json::Value) -> ResponseTemplate {
+        ResponseTemplate::new(status).set_body_json(body)
+    }
+
+    #[tokio::test]
+    async fn creates_a_code_and_reports_its_id() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/access_codes/create"))
+            .respond_with(json(
+                200,
+                serde_json::json!({ "access_code": { "access_code_id": "ac1" } }),
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+        client(&server)
+            .create_access_code(&booking("HMC1"), "1234")
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn create_succeeds_even_without_an_id_in_the_reply() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/access_codes/create"))
+            .respond_with(json(200, serde_json::json!({})))
+            .mount(&server)
+            .await;
+        client(&server)
+            .create_access_code(&booking("HMC2"), "1234")
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_duplicate_code_is_not_an_error() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/access_codes/create"))
+            .respond_with(json(
+                400,
+                serde_json::json!({ "error": { "type": "duplicate_access_code", "message": "exists" } }),
+            ))
+            .mount(&server)
+            .await;
+        client(&server)
+            .create_access_code(&booking("HMC3"), "1234")
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_real_create_error_is_reported_with_its_type_and_message() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/access_codes/create"))
+            .respond_with(json(
+                422,
+                serde_json::json!({ "error": { "type": "invalid_code", "message": "PIN too short" } }),
+            ))
+            .mount(&server)
+            .await;
+        let err = client(&server)
+            .create_access_code(&booking("HMC4"), "1")
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("invalid_code") && err.to_string().contains("PIN too short"),
+            "{err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_create_error_without_a_json_body_is_still_reported() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/access_codes/create"))
+            .respond_with(ResponseTemplate::new(502).set_body_string("<html>bad gateway</html>"))
+            .mount(&server)
+            .await;
+        let err = client(&server)
+            .create_access_code(&booking("HMC5"), "1234")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().starts_with("Seam error ()"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn update_sends_only_the_changes_it_is_given() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/access_codes/update"))
+            .respond_with(json(200, serde_json::json!({})))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let c = client(&server);
+        let start = Utc.with_ymd_and_hms(2999, 1, 10, 23, 0, 0).unwrap();
+        let end = Utc.with_ymd_and_hms(2999, 1, 12, 18, 0, 0).unwrap();
+        c.update_access_code("ac1", Some("9999"), Some((start, end)))
+            .await
+            .unwrap();
+        c.update_access_code("ac1", None, None).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_failed_update_is_reported() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/access_codes/update"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("device offline"))
+            .mount(&server)
+            .await;
+        let err = client(&server)
+            .update_access_code("ac9", Some("1"), None)
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("Seam update failed for ac9"),
+            "{err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn deletes_and_reports_failure() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/access_codes/delete"))
+            .respond_with(json(200, serde_json::json!({})))
+            .mount(&server)
+            .await;
+        client(&server).delete_access_code("ac1").await.unwrap();
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/access_codes/delete"))
+            .respond_with(ResponseTemplate::new(404).set_body_string("not found"))
+            .mount(&server)
+            .await;
+        let err = client(&server).delete_access_code("ac2").await.unwrap_err();
+        assert!(
+            err.to_string().contains("Seam delete failed for ac2"),
+            "{err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn lists_codes_skipping_entries_without_an_id() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/access_codes/list"))
+            .respond_with(json(
+                200,
+                serde_json::json!({ "access_codes": [
+                    { "access_code_id": "ac1", "name": "HMX", "code": "1234",
+                      "starts_at": "2999-01-10T23:00:00Z", "ends_at": "2999-01-12T18:00:00Z" },
+                    { "name": "no id" }
+                ] }),
+            ))
+            .mount(&server)
+            .await;
+        let codes = client(&server).list_codes().await.unwrap();
+        assert_eq!(codes.len(), 1);
+        assert_eq!(codes[0].access_code_id, "ac1");
+    }
+
+    #[tokio::test]
+    async fn find_returns_the_code_named_for_the_event_and_none_otherwise() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/access_codes/list"))
+            .respond_with(json(
+                200,
+                serde_json::json!({ "access_codes": [
+                    { "access_code_id": "ac-mine", "name": "HMFIND", "code": "4321" },
+                ] }),
+            ))
+            .mount(&server)
+            .await;
+        let c = client(&server);
+        let snapshot = c.snapshot().await.unwrap();
+        assert_eq!(
+            snapshot.find(&booking("HMFIND")).unwrap().access_code_id,
+            "ac-mine"
+        );
+        assert!(snapshot.find(&booking("HMOTHER")).is_none());
+        assert!(c
+            .find_existing_code(&booking("HMFIND"))
+            .await
+            .unwrap()
+            .is_some());
+    }
+
+    #[tokio::test]
+    async fn a_failed_list_is_reported() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/access_codes/list"))
+            .respond_with(ResponseTemplate::new(503).set_body_string("down"))
+            .mount(&server)
+            .await;
+        let err = client(&server).list_codes().await.unwrap_err();
+        assert!(
+            err.to_string().contains("Failed to fetch access codes"),
+            "{err}"
+        );
     }
 }

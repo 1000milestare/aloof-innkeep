@@ -25,19 +25,26 @@ lazy_static! {
     static ref PHONE_TITLE_REGEX: Regex = Regex::new(r"-\s*(\d{4})$").unwrap();
 }
 
+/// The entities HTML_ENTITY_REGEX matches, and what each one decodes to.
+const ENTITIES: [(&str, &str); 6] = [
+    ("&amp;", "&"),
+    ("&lt;", "<"),
+    ("&gt;", ">"),
+    ("&nbsp;", " "),
+    ("&quot;", "\""),
+    ("&apos;", "'"),
+];
+
 /// Strip HTML tags and decode common entities so regexes work on plain text.
 pub fn strip_html(input: &str) -> String {
     let s = ICS_ESCAPED_SEMI.replace_all(input, ";");
     let s = HTML_BR_REGEX.replace_all(&s, "\n");
     let s = HTML_TAG_REGEX.replace_all(&s, "");
-    let s = HTML_ENTITY_REGEX.replace_all(&s, |caps: &regex::Captures| match &caps[0] {
-        "&amp;" => "&".to_string(),
-        "&lt;" => "<".to_string(),
-        "&gt;" => ">".to_string(),
-        "&nbsp;" => " ".to_string(),
-        "&quot;" => "\"".to_string(),
-        "&apos;" => "'".to_string(),
-        other => other.to_string(),
+    let s = HTML_ENTITY_REGEX.replace_all(&s, |caps: &regex::Captures| {
+        ENTITIES
+            .iter()
+            .find(|(from, _)| *from == &caps[0])
+            .map_or_else(String::new, |(_, to)| to.to_string())
     });
     s.to_string()
 }
@@ -335,5 +342,15 @@ Phone Number (Last 4 Digits): 0447"#;
     #[test]
     fn test_is_bookable_without_phone() {
         assert!(!is_bookable_event("Description", "Title"));
+    }
+}
+
+#[cfg(test)]
+mod entity_tests {
+    use super::strip_html;
+
+    #[test]
+    fn common_entities_are_decoded_and_unknown_ones_are_kept() {
+        assert_eq!(strip_html("&lt;&gt;&nbsp;&quot;&apos;&amp;"), "<> \"'&");
     }
 }

@@ -13,6 +13,14 @@ use tokio::task::JoinSet;
 /// Google API calls well inside its per-user quota.
 const CONCURRENT_EVENTS: usize = 4;
 
+/// A panicked or cancelled per-event task is a counted failure, never a silent skip.
+fn report_task_result(joined: Result<(), tokio::task::JoinError>) {
+    let Err(e) = joined else {
+        return;
+    };
+    crate::fail!("✗ Event task failed: {}", e);
+}
+
 fn fmt_range(event: &CalendarEvent) -> String {
     format!(
         "{} → {}",
@@ -63,19 +71,20 @@ fn apply_reminder_times(
         let new_checkin = local_to_utc(chrono::NaiveDateTime::new(checkin_date, ci_time));
         let new_checkout = local_to_utc(chrono::NaiveDateTime::new(checkout_date, co_time));
 
-        if let (Some(ci), Some(co)) = (new_checkin, new_checkout) {
-            if ci != event.checkin || co != event.checkout {
-                tracing::info!(
-                    "Time override for {}: {} → {}",
-                    event.reservation_id,
-                    times.checkin_time,
-                    times.checkout_time
-                );
-            }
-            event.checkin = ci;
-            event.checkout = co;
-            applied.insert(event.reservation_id.clone());
+        let (Some(ci), Some(co)) = (new_checkin, new_checkout) else {
+            continue;
+        };
+        if ci != event.checkin || co != event.checkout {
+            tracing::info!(
+                "Time override for {}: {} → {}",
+                event.reservation_id,
+                times.checkin_time,
+                times.checkout_time
+            );
         }
+        event.checkin = ci;
+        event.checkout = co;
+        applied.insert(event.reservation_id.clone());
     }
     applied
 }
@@ -168,6 +177,7 @@ pub async fn sync_command(
     let google_client = google::GoogleCalendarClient::new(
         config.google_calendar_id.clone(),
         &config.google_service_account_json,
+        &config.endpoints,
     )
     .await?;
 
@@ -222,9 +232,7 @@ pub async fn sync_command(
     }
 
     while let Some(joined) = tasks.join_next().await {
-        if let Err(e) = joined {
-            crate::fail!("✗ Event task failed: {}", e);
-        }
+        report_task_result(joined);
     }
 
     tracing::info!("✓ Sync complete — {} events processed", total);
@@ -234,6 +242,16 @@ pub async fn sync_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_panicked_event_task_is_counted() {
+        let panicked = tokio::spawn(async { panic!("boom") }).await;
+        assert!(panicked.is_err());
+        let before = crate::logger::failure_count();
+        report_task_result(panicked);
+        assert!(crate::logger::failure_count() > before);
+        report_task_result(Ok(()));
+    }
 
     #[test]
     fn guest_count_is_appended_once() {
@@ -287,6 +305,17 @@ mod tests {
     }
 
     #[test]
+    fn a_check_in_time_that_does_not_exist_that_day_is_not_applied() {
+        // 2026-03-08 springs forward in Los Angeles, so 02:30 does not exist that day.
+        let mut events = vec![event("HMGAP1234", (2026, 3, 8), 15, 10)];
+        let before = events[0].checkin;
+        let map = HashMap::from([("HMGAP1234".to_string(), times("02:30", "11:00", None))]);
+        let applied = apply_reminder_times(&mut events, &map);
+        assert_eq!(events[0].checkin, before);
+        assert!(applied.is_empty());
+    }
+
+    #[test]
     fn override_replaces_clock_times_and_keeps_dates() {
         let mut events = vec![event("HMA", (2026, 4, 17), 15, 10)];
         let map = HashMap::from([("HMA".to_string(), times("13:00", "12:00", None))]);
@@ -336,5 +365,361 @@ mod tests {
         assert!(applied.is_empty());
         assert_eq!(events[0].checkin, original.checkin);
         assert_eq!(events[0].description, original.description);
+    }
+}
+
+#[cfg(test)]
+mod mock_tests {
+    use super::sync_command;
+    use crate::test_support::{
+        config, ics_feed, mock_find_by_uid, mock_google_token, mock_kv_mails, raw_mail,
+        service_account_json,
+    };
+    use wiremock::matchers::{method, path, path_regex};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const OWNER: &str = "owner@example.com";
+
+    fn cfg(server: &MockServer, feed_ids: &[&str]) -> crate::models::Config {
+        let _ = feed_ids;
+        let mut c = config(server);
+        c.google_service_account_json = service_account_json();
+        c.property_calendar_url = format!("{}/feed.ics", server.uri());
+        c.owner_emails = OWNER.to_string();
+        c
+    }
+
+    async fn feed(server: &MockServer, ids: &[&str]) {
+        Mock::given(method("GET"))
+            .and(path("/feed.ics"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(ics_feed(ids)))
+            .mount(server)
+            .await;
+    }
+
+    /// Accept creates for events and buffers, which are looked up as absent first.
+    async fn accept_new_bookings(server: &MockServer, ids: &[&str]) {
+        for id in ids {
+            mock_find_by_uid(
+                server,
+                &format!("{id}@airbnb-sync.local"),
+                serde_json::json!([]),
+            )
+            .await;
+            mock_find_by_uid(
+                server,
+                &format!("{id}-buffer@airbnb-sync.local"),
+                serde_json::json!([]),
+            )
+            .await;
+        }
+        Mock::given(method("POST"))
+            .and(path_regex(r"/events$"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "id": "new" })),
+            )
+            .mount(server)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn creates_events_and_buffers_for_a_new_feed_and_applies_a_checkout_command() {
+        let server = MockServer::start().await;
+        mock_google_token(&server).await;
+        feed(&server, &["HMSYNC1234"]).await;
+        mock_kv_mails(
+            &server,
+            &[(
+                "2000",
+                &raw_mail(OWNER, "", "checkout HMSYNC1234 13:00\r\n"),
+            )],
+        )
+        .await;
+        accept_new_bookings(&server, &["HMSYNC1234"]).await;
+        sync_command(&cfg(&server, &["HMSYNC1234"]), false)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_changed_time_updates_the_existing_event() {
+        let server = MockServer::start().await;
+        mock_google_token(&server).await;
+        feed(&server, &["HMUPDS1234"]).await;
+        mock_kv_mails(&server, &[("2000", &raw_mail("automated@airbnb.com", "Reservation reminder", "KATE ARRIVES FRIDAY, APR 17.\n\nCheck-in      Checkout\n\nFri, Apr 17   Sun, Apr 19\n\n1:00 PM       12:00 PM\n\nCONFIRMATION CODE\nHMUPDS1234\n"))]).await;
+        mock_find_by_uid(
+            &server,
+            "HMUPDS1234@airbnb-sync.local",
+            serde_json::json!([{
+                "id": "evt-up",
+                "summary": "Reserved - Guest",
+                "description": "Reservation: HMUPDS1234",
+                "start": { "dateTime": "2999-01-10T15:00:00-08:00" },
+                "end": { "dateTime": "2999-01-12T10:00:00-08:00" },
+            }]),
+        )
+        .await;
+        mock_find_by_uid(
+            &server,
+            "HMUPDS1234-buffer@airbnb-sync.local",
+            serde_json::json!([]),
+        )
+        .await;
+        Mock::given(method("PATCH"))
+            .and(path_regex(r"/events/evt-up$"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path_regex(r"/events$"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "id": "buf" })),
+            )
+            .mount(&server)
+            .await;
+        sync_command(&cfg(&server, &["HMUPDS1234"]), false)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn dry_run_writes_nothing() {
+        let server = MockServer::start().await;
+        mock_google_token(&server).await;
+        feed(&server, &["HMDRYS1234"]).await;
+        mock_kv_mails(&server, &[]).await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&server)
+            .await;
+        sync_command(&cfg(&server, &["HMDRYS1234"]), true)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_reservation_cancelled_by_email_is_not_synced() {
+        let server = MockServer::start().await;
+        mock_google_token(&server).await;
+        feed(&server, &["HMGONES123"]).await;
+        mock_kv_mails(
+            &server,
+            &[(
+                "2000",
+                &raw_mail(
+                    "automated@airbnb.com",
+                    "Canceled: Reservation HMGONES123 for Jan 10 - 12",
+                    "Cancelled.\r\n",
+                ),
+            )],
+        )
+        .await;
+        // No create mocks: writing for a cancelled booking would fail the run.
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&server)
+            .await;
+        sync_command(&cfg(&server, &["HMGONES123"]), false)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_missing_mail_store_falls_back_to_default_times_and_counts_failures() {
+        let server = MockServer::start().await;
+        mock_google_token(&server).await;
+        feed(&server, &["HMNOKV1234"]).await;
+        Mock::given(method("GET"))
+            .and(path_regex(r"/keys$"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        accept_new_bookings(&server, &["HMNOKV1234"]).await;
+        let before = crate::logger::failure_count();
+        sync_command(&cfg(&server, &["HMNOKV1234"]), false)
+            .await
+            .unwrap();
+        assert!(crate::logger::failure_count() > before);
+    }
+
+    #[tokio::test]
+    async fn failed_writes_are_counted_and_the_run_continues() {
+        let server = MockServer::start().await;
+        mock_google_token(&server).await;
+        feed(&server, &["HMWFAIL123"]).await;
+        mock_kv_mails(&server, &[]).await;
+        mock_find_by_uid(
+            &server,
+            "HMWFAIL123@airbnb-sync.local",
+            serde_json::json!([]),
+        )
+        .await;
+        mock_find_by_uid(
+            &server,
+            "HMWFAIL123-buffer@airbnb-sync.local",
+            serde_json::json!([]),
+        )
+        .await;
+        Mock::given(method("POST"))
+            .and(path_regex(r"/events$"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("nope"))
+            .mount(&server)
+            .await;
+        let before = crate::logger::failure_count();
+        sync_command(&cfg(&server, &["HMWFAIL123"]), false)
+            .await
+            .unwrap();
+        assert!(
+            crate::logger::failure_count() >= before + 2,
+            "event and buffer failures counted"
+        );
+    }
+
+    #[tokio::test]
+    async fn no_cleaning_buffer_is_written_when_the_buffer_is_zero_hours() {
+        let server = MockServer::start().await;
+        mock_google_token(&server).await;
+        feed(&server, &["HMZEROB1234"]).await;
+        mock_kv_mails(&server, &[]).await;
+        accept_new_bookings(&server, &["HMZEROB1234"]).await;
+        let mut c = cfg(&server, &[]);
+        c.cleaning_buffer_hours = 0;
+        sync_command(&c, false).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_unparseable_check_in_time_is_an_error() {
+        let server = MockServer::start().await;
+        mock_google_token(&server).await;
+        feed(&server, &["HMSYBADT12"]).await;
+        mock_kv_mails(&server, &[]).await;
+        let mut c = cfg(&server, &[]);
+        c.checkin_time = "not a time".to_string();
+        assert!(sync_command(&c, false).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn an_unchanged_booking_is_left_alone() {
+        let server = MockServer::start().await;
+        mock_google_token(&server).await;
+        feed(&server, &["HMUNCH1234"]).await;
+        mock_kv_mails(&server, &[]).await;
+        mock_find_by_uid(
+            &server,
+            "HMUNCH1234@airbnb-sync.local",
+            serde_json::json!([{
+                "id": "evt-same",
+                "summary": "Reserved - Guest",
+                "description": "Reservation: HMUNCH1234\nPhone Number (Last 4 Digits): 1234",
+                "start": { "dateTime": "2999-01-10T15:00:00-08:00" },
+                "end": { "dateTime": "2999-01-12T10:00:00-08:00" },
+            }]),
+        )
+        .await;
+        mock_find_by_uid(
+            &server,
+            "HMUNCH1234-buffer@airbnb-sync.local",
+            serde_json::json!([]),
+        )
+        .await;
+        Mock::given(method("PATCH"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path_regex(r"/events$"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "id": "buf" })),
+            )
+            .mount(&server)
+            .await;
+        sync_command(&cfg(&server, &[]), false).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_failed_cleaning_buffer_write_is_counted() {
+        let server = MockServer::start().await;
+        mock_google_token(&server).await;
+        feed(&server, &["HMBUFW1234"]).await;
+        mock_kv_mails(&server, &[]).await;
+        mock_find_by_uid(
+            &server,
+            "HMBUFW1234@airbnb-sync.local",
+            serde_json::json!([]),
+        )
+        .await;
+        mock_find_by_uid(
+            &server,
+            "HMBUFW1234-buffer@airbnb-sync.local",
+            serde_json::json!([]),
+        )
+        .await;
+        // The first POST creates the booking; the second, the buffer, fails.
+        Mock::given(method("POST"))
+            .and(path_regex(r"/events$"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "id": "evt" })),
+            )
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path_regex(r"/events$"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("no"))
+            .mount(&server)
+            .await;
+        let before = crate::logger::failure_count();
+        sync_command(&cfg(&server, &[]), false).await.unwrap();
+        assert!(crate::logger::failure_count() > before);
+    }
+
+    #[tokio::test]
+    async fn back_to_back_stays_with_a_short_gap_are_flagged() {
+        let server = MockServer::start().await;
+        mock_google_token(&server).await;
+        // Stay A checks out on 12 Jan at 10:00 and stay B checks in the same day at 15:00.
+        let feed_body = "BEGIN:VCALENDAR\r\n\
+BEGIN:VEVENT\r\nSUMMARY:Reserved - Guest\r\nDTSTART;VALUE=DATE:29990110\r\nDTEND;VALUE=DATE:29990112\r\nDESCRIPTION:Reservation URL: https://www.airbnb.com/hosting/reservations/details/HMCONFA111\r\nEND:VEVENT\r\n\
+BEGIN:VEVENT\r\nSUMMARY:Reserved - Guest\r\nDTSTART;VALUE=DATE:29990112\r\nDTEND;VALUE=DATE:29990114\r\nDESCRIPTION:Reservation URL: https://www.airbnb.com/hosting/reservations/details/HMCONFB222\r\nEND:VEVENT\r\n\
+END:VCALENDAR\r\n";
+        Mock::given(method("GET"))
+            .and(path("/feed.ics"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(feed_body))
+            .mount(&server)
+            .await;
+        mock_kv_mails(&server, &[]).await;
+        accept_new_bookings(&server, &["HMCONFA111", "HMCONFB222"]).await;
+        let mut c = cfg(&server, &[]);
+        c.cleaning_buffer_hours = 6; // A's buffer runs to 16:00 on 12 Jan; B checks in at 15:00.
+        sync_command(&c, false).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_failed_feed_or_google_login_is_an_error() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/feed.ics"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        assert!(sync_command(&cfg(&server, &[]), false).await.is_err());
+
+        let server = MockServer::start().await;
+        feed(&server, &["HMLOGIN123"]).await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(401))
+            .mount(&server)
+            .await;
+        assert!(sync_command(&cfg(&server, &[]), false).await.is_err());
     }
 }

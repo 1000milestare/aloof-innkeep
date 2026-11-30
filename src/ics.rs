@@ -258,3 +258,123 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod fetch_tests {
+    use super::fetch_ics;
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn fetches_the_feed_body() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string("BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n"),
+            )
+            .mount(&server)
+            .await;
+        let body = fetch_ics(&server.uri()).await.unwrap();
+        assert!(body.starts_with("BEGIN:VCALENDAR"));
+    }
+
+    #[tokio::test]
+    async fn a_failed_fetch_is_reported() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        let err = fetch_ics(&server.uri()).await.unwrap_err();
+        assert!(err.to_string().contains("Failed to fetch ICS"), "{err}");
+    }
+}
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+
+    fn feed(events: &str) -> String {
+        format!("BEGIN:VCALENDAR\r\n{events}END:VCALENDAR\r\n")
+    }
+
+    #[test]
+    fn folded_description_lines_are_joined_before_the_id_is_read() {
+        // UID is a property the parser ignores, so it exercises the "other line" path.
+        let body = feed("BEGIN:VEVENT\r\nUID:fold-test\r\nSUMMARY:Reserved - Guest\r\nDTSTART;VALUE=DATE:29990110\r\nDTEND;VALUE=DATE:29990112\r\nDESCRIPTION:Reservation URL: https://www.airbnb.com/hosting/reservations/details/HMFOLD12\r\n 34\r\nEND:VEVENT\r\n");
+        let parsed = parse_reservations(&body).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].reservation_id, "HMFOLD1234");
+    }
+
+    #[test]
+    fn events_that_are_not_reservations_are_skipped() {
+        let body = feed("BEGIN:VEVENT\r\nSUMMARY:Blocked\r\nDTSTART;VALUE=DATE:29990110\r\nDTEND;VALUE=DATE:29990112\r\nDESCRIPTION:Owner block\r\nEND:VEVENT\r\n");
+        assert!(parse_reservations(&body).unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_phone_line_is_carried_into_the_calendar_description() {
+        let body = feed("BEGIN:VEVENT\r\nSUMMARY:Reserved - Guest\r\nDTSTART;VALUE=DATE:29990110\r\nDTEND;VALUE=DATE:29990112\r\nDESCRIPTION:Reservation URL: https://www.airbnb.com/hosting/reservations/details/HMPHONE123\\nPhone Number (Last 4 Digits): 4321\r\nEND:VEVENT\r\n");
+        let parsed = parse_reservations(&body).unwrap();
+        let events = transform_to_calendar_events(parsed, "15:00", "10:00").unwrap();
+        assert!(events[0].description.contains("Phone (Last 4): 4321"));
+    }
+}
+
+#[cfg(test)]
+mod error_tests {
+    use super::*;
+
+    fn event_lines(start: &str, end: &str, description: &str) -> Vec<String> {
+        vec![
+            "SUMMARY:Reserved - Guest".to_string(),
+            format!("DTSTART;VALUE=DATE:{start}"),
+            format!("DTEND;VALUE=DATE:{end}"),
+            format!("DESCRIPTION:{description}"),
+        ]
+    }
+
+    fn parse_one(lines: &[String]) -> Result<IcsReservation> {
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        parse_vevent(&refs)
+    }
+
+    #[test]
+    fn a_malformed_start_or_end_date_is_an_error() {
+        let link =
+            "Reservation URL: https://www.airbnb.com/hosting/reservations/details/HMDATE1234";
+        assert!(parse_one(&event_lines("not-a-date", "29990112", link)).is_err());
+        assert!(parse_one(&event_lines("29990110", "not-a-date", link)).is_err());
+    }
+
+    #[test]
+    fn a_reservation_without_an_id_is_an_error() {
+        assert!(parse_one(&event_lines("29990110", "29990112", "no link here")).is_err());
+    }
+
+    #[test]
+    fn an_unparseable_checkout_time_is_an_error() {
+        let body = feed_with_one_reservation("20990110", "20990112", "HMCKOT1234");
+        let parsed = parse_reservations(&body).unwrap();
+        assert!(transform_to_calendar_events(parsed, "15:00", "not a time").is_err());
+    }
+
+    #[test]
+    fn check_in_or_checkout_in_the_spring_gap_is_refused() {
+        // 2026-03-08 springs forward in Los Angeles, so 02:30 does not exist that day.
+        let gap_in = feed_with_one_reservation("20260308", "20260310", "HMGAPIN123");
+        let parsed = parse_reservations(&gap_in).unwrap();
+        assert!(transform_to_calendar_events(parsed, "02:30", "10:00").is_err());
+
+        let gap_out = feed_with_one_reservation("20260305", "20260308", "HMGAPOUT12");
+        let parsed = parse_reservations(&gap_out).unwrap();
+        assert!(transform_to_calendar_events(parsed, "15:00", "02:30").is_err());
+    }
+
+    fn feed_with_one_reservation(start: &str, end: &str, id: &str) -> String {
+        format!(
+            "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Reserved - Guest\r\nDTSTART;VALUE=DATE:{start}\r\nDTEND;VALUE=DATE:{end}\r\nDESCRIPTION:Reservation URL: https://www.airbnb.com/hosting/reservations/details/{id}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        )
+    }
+}

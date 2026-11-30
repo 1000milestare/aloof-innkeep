@@ -23,9 +23,31 @@ pub struct CalendarEvent {
     pub booking_id: Option<String>,
 }
 
+/// Base URLs of the external APIs. Production values, unless a test points them at
+/// a mock server.
+#[derive(Debug, Clone)]
+pub struct Endpoints {
+    pub google_calendar: String,
+    pub google_token: String,
+    pub seam: String,
+    pub cloudflare: String,
+}
+
+impl Default for Endpoints {
+    fn default() -> Self {
+        Endpoints {
+            google_calendar: "https://www.googleapis.com".to_string(),
+            google_token: "https://oauth2.googleapis.com/token".to_string(),
+            seam: "https://connect.getseam.com".to_string(),
+            cloudflare: "https://api.cloudflare.com/client/v4".to_string(),
+        }
+    }
+}
+
 /// Configuration loaded from environment
 #[derive(Debug, Clone)]
 pub struct Config {
+    pub endpoints: Endpoints,
     pub google_service_account_json: String,
     pub google_calendar_id: String,
     pub property_calendar_url: String,
@@ -126,6 +148,7 @@ impl Config {
         )?;
 
         Ok(Config {
+            endpoints: Endpoints::default(),
             mail_sources,
             google_service_account_json: std::env::var("GOOGLE_SERVICE_ACCOUNT_JSON")
                 .unwrap_or_else(|_| "./service-account-key.json".to_string()),
@@ -149,6 +172,31 @@ impl Config {
             cf_kv_namespace_id: std::env::var("CF_KV_NAMESPACE_ID").unwrap_or_default(),
             cf_api_token: std::env::var("CF_API_TOKEN").unwrap_or_default(),
         })
+    }
+}
+
+#[cfg(test)]
+impl Config {
+    /// A config for tests: every field empty or at its default, with the given endpoints.
+    pub fn for_tests(endpoints: Endpoints) -> Self {
+        Config {
+            endpoints,
+            google_service_account_json: String::new(),
+            google_calendar_id: "test-calendar".to_string(),
+            property_calendar_url: String::new(),
+            log_file: String::new(),
+            log_level: "info".to_string(),
+            checkin_time: "15:00".to_string(),
+            checkout_time: "10:00".to_string(),
+            cleaning_buffer_hours: 3,
+            seam_api_key: "seam-key".to_string(),
+            seam_device_id: "device-1".to_string(),
+            owner_emails: String::new(),
+            cf_account_id: "acct".to_string(),
+            cf_kv_namespace_id: "ns".to_string(),
+            cf_api_token: "cf-token".to_string(),
+            mail_sources: vec!["cloudflare".to_string()],
+        }
     }
 }
 
@@ -193,5 +241,23 @@ mod tests {
     fn listed_source_without_credentials_is_an_error() {
         let err = parse_mail_sources("cloudflare", false).unwrap_err();
         assert!(err.contains("cloudflare"), "{err}");
+    }
+}
+
+#[cfg(test)]
+mod warn_tests {
+    use super::*;
+
+    #[test]
+    fn warn_missing_reports_partial_and_absent_seam_setup() {
+        crate::test_support::init_tracing();
+        let mut partial = Config::for_tests(Endpoints::default());
+        partial.seam_device_id.clear();
+        partial.warn_missing();
+        let mut absent = Config::for_tests(Endpoints::default());
+        absent.seam_api_key.clear();
+        absent.seam_device_id.clear();
+        absent.warn_missing();
+        Config::for_tests(Endpoints::default()).warn_missing(); // fully configured: silent
     }
 }
