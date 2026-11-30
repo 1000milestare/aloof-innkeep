@@ -18,12 +18,16 @@ pub async fn seam_audit_command(config: &Config) -> Result<(), Box<dyn std::erro
     let google_client = google::GoogleCalendarClient::new(
         config.google_calendar_id.clone(),
         &config.google_service_account_json,
+        &config.endpoints,
     )
     .await?;
     let events = google_client.list_bookable_events().await?;
 
-    let seam_client =
-        seam::SeamClient::new(config.seam_api_key.clone(), config.seam_device_id.clone());
+    let seam_client = seam::SeamClient::new(
+        config.seam_api_key.clone(),
+        config.seam_device_id.clone(),
+        &config.endpoints,
+    );
     let codes = seam_client.list_codes().await?;
 
     tracing::info!(

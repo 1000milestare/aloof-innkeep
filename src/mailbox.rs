@@ -58,6 +58,7 @@ pub fn parse_raw(raw: &str, received_ms: i64) -> Option<Mail> {
 /// Cloudflare KV location of the stored mail (read via the REST API).
 #[derive(Debug, Clone)]
 pub struct KvConfig {
+    pub api_base: String,
     pub account_id: String,
     pub namespace_id: String,
     pub api_token: String,
@@ -73,6 +74,7 @@ impl KvConfig {
             return None;
         }
         Some(Self {
+            api_base: config.endpoints.cloudflare.clone(),
             account_id: config.cf_account_id.clone(),
             namespace_id: config.cf_kv_namespace_id.clone(),
             api_token: config.cf_api_token.clone(),
@@ -89,8 +91,8 @@ fn key_timestamp(key: &str) -> Option<i64> {
 pub async fn fetch_kv_mail(cfg: &KvConfig) -> Result<Vec<Mail>> {
     let client = reqwest::Client::new();
     let base = format!(
-        "https://api.cloudflare.com/client/v4/accounts/{}/storage/kv/namespaces/{}",
-        cfg.account_id, cfg.namespace_id
+        "{}/accounts/{}/storage/kv/namespaces/{}",
+        cfg.api_base, cfg.account_id, cfg.namespace_id
     );
 
     let mut keys: Vec<String> = Vec::new();

@@ -29,6 +29,7 @@ pub async fn create_codes_command(
     let google_client = google::GoogleCalendarClient::new(
         config.google_calendar_id.clone(),
         &config.google_service_account_json,
+        &config.endpoints,
     )
     .await?;
 
@@ -39,8 +40,11 @@ pub async fn create_codes_command(
         events.len()
     );
 
-    let seam_client =
-        seam::SeamClient::new(config.seam_api_key.clone(), config.seam_device_id.clone());
+    let seam_client = seam::SeamClient::new(
+        config.seam_api_key.clone(),
+        config.seam_device_id.clone(),
+        &config.endpoints,
+    );
 
     // One read of the device's codes for the whole run, instead of one per event.
     // If it fails we can't tell create from update for any event, so skip them all.

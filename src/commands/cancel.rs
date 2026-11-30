@@ -40,6 +40,7 @@ pub async fn cancel_command(
     let google_client = google::GoogleCalendarClient::new(
         config.google_calendar_id.clone(),
         &config.google_service_account_json,
+        &config.endpoints,
     )
     .await?;
     let gcal_events = google_client.list_bookable_events().await?;
@@ -87,6 +88,7 @@ pub async fn cancel_command(
         Some(seam::SeamClient::new(
             config.seam_api_key.clone(),
             config.seam_device_id.clone(),
+            &config.endpoints,
         ))
     };
 

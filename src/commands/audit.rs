@@ -24,6 +24,7 @@ pub async fn audit_command(config: &Config) -> Result<(), Box<dyn std::error::Er
     let google_client = google::GoogleCalendarClient::new(
         config.google_calendar_id.clone(),
         &config.google_service_account_json,
+        &config.endpoints,
     )
     .await?;
     let gcal_events = google_client.list_bookable_events().await?;

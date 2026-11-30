@@ -1,4 +1,4 @@
-use crate::models::CalendarEvent;
+use crate::models::{CalendarEvent, Endpoints};
 use anyhow::{anyhow, Result};
 use chrono::{DateTime, Utc};
 use serde_json::json;
@@ -9,6 +9,7 @@ const TIME_TOLERANCE_SECS: i64 = 60;
 pub struct SeamClient {
     api_key: String,
     device_id: String,
+    base: String,
 }
 
 /// An access code already present on the device, as reported by Seam.
@@ -182,8 +183,12 @@ fn parse_existing_code(value: &serde_json::Value) -> Option<ExistingCode> {
 }
 
 impl SeamClient {
-    pub fn new(api_key: String, device_id: String) -> Self {
-        SeamClient { api_key, device_id }
+    pub fn new(api_key: String, device_id: String, endpoints: &Endpoints) -> Self {
+        SeamClient {
+            api_key,
+            device_id,
+            base: endpoints.seam.clone(),
+        }
     }
 
     /// The name used for the Seam access code — booking ID when available,
@@ -208,7 +213,7 @@ impl SeamClient {
 
         let client = reqwest::Client::new();
         let response = client
-            .post("https://connect.getseam.com/access_codes/create")
+            .post(format!("{}/access_codes/create", self.base))
             .header("Authorization", format!("Bearer {}", self.api_key))
             .json(&request_body)
             .send()
@@ -260,7 +265,7 @@ impl SeamClient {
 
         let client = reqwest::Client::new();
         let response = client
-            .post("https://connect.getseam.com/access_codes/update")
+            .post(format!("{}/access_codes/update", self.base))
             .header("Authorization", format!("Bearer {}", self.api_key))
             .json(&body)
             .send()
@@ -288,7 +293,7 @@ impl SeamClient {
     pub async fn delete_access_code(&self, access_code_id: &str) -> Result<()> {
         let client = reqwest::Client::new();
         let response = client
-            .post("https://connect.getseam.com/access_codes/delete")
+            .post(format!("{}/access_codes/delete", self.base))
             .header("Authorization", format!("Bearer {}", self.api_key))
             .json(&json!({ "access_code_id": access_code_id }))
             .send()
@@ -333,7 +338,7 @@ impl SeamClient {
     async fn get_access_codes(&self) -> Result<Vec<serde_json::Value>> {
         let client = reqwest::Client::new();
         let response = client
-            .post("https://connect.getseam.com/access_codes/list")
+            .post(format!("{}/access_codes/list", self.base))
             .header("Authorization", format!("Bearer {}", self.api_key))
             .json(&json!({ "device_id": &self.device_id }))
             .send()

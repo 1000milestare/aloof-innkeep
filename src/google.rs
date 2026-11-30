@@ -1,6 +1,6 @@
 use crate::buffer::buffer_ical_uid;
 use crate::event_filter;
-use crate::models::CalendarEvent;
+use crate::models::{CalendarEvent, Endpoints};
 use anyhow::{anyhow, Result};
 use chrono::{DateTime, Local, Utc};
 use serde_json::json;
@@ -8,10 +8,15 @@ use serde_json::json;
 pub struct GoogleCalendarClient {
     calendar_id: String,
     access_token: String,
+    api: String,
 }
 
 impl GoogleCalendarClient {
-    pub async fn new(calendar_id: String, service_account_json: &str) -> Result<Self> {
+    pub async fn new(
+        calendar_id: String,
+        service_account_json: &str,
+        endpoints: &Endpoints,
+    ) -> Result<Self> {
         tracing::info!("Initializing Google Calendar client");
 
         // If the value looks like JSON (starts with '{'), treat it as inline JSON.
@@ -30,13 +35,14 @@ impl GoogleCalendarClient {
             .as_str()
             .ok_or_else(|| anyhow!("Missing private_key in service account key"))?;
 
-        let token = generate_jwt(client_email, private_key)?;
-        let access_token = exchange_jwt_for_token(&token).await?;
+        let token = generate_jwt(client_email, private_key, &endpoints.google_token)?;
+        let access_token = exchange_jwt_for_token(&token, &endpoints.google_token).await?;
 
         tracing::info!("Successfully authenticated with Google Calendar API");
         Ok(GoogleCalendarClient {
             calendar_id,
             access_token,
+            api: endpoints.google_calendar.clone(),
         })
     }
 
@@ -69,7 +75,8 @@ impl GoogleCalendarClient {
 
         loop {
             let mut url = format!(
-                "https://www.googleapis.com/calendar/v3/calendars/{}/events?maxResults=250&singleEvents=true&orderBy=startTime&timeMin={}",
+                "{}/calendar/v3/calendars/{}/events?maxResults=250&singleEvents=true&orderBy=startTime&timeMin={}",
+                self.api,
                 urlencoding::encode(&self.calendar_id),
                 urlencoding::encode(&time_min),
             );
@@ -203,7 +210,8 @@ impl GoogleCalendarClient {
     /// Find the first non-deleted event with exactly this iCalUID, if any.
     async fn find_event_by_ical_uid(&self, ical_uid: &str) -> Result<Option<serde_json::Value>> {
         let url = format!(
-            "https://www.googleapis.com/calendar/v3/calendars/{}/events?iCalUID={}",
+            "{}/calendar/v3/calendars/{}/events?iCalUID={}",
+            self.api,
             urlencoding::encode(&self.calendar_id),
             urlencoding::encode(ical_uid),
         );
@@ -246,7 +254,8 @@ impl GoogleCalendarClient {
         });
 
         let url = format!(
-            "https://www.googleapis.com/calendar/v3/calendars/{}/events",
+            "{}/calendar/v3/calendars/{}/events",
+            self.api,
             urlencoding::encode(&self.calendar_id)
         );
 
@@ -306,7 +315,8 @@ impl GoogleCalendarClient {
             body.keys().cloned().collect::<Vec<_>>().join(", ")
         );
         let url = format!(
-            "https://www.googleapis.com/calendar/v3/calendars/{}/events/{}",
+            "{}/calendar/v3/calendars/{}/events/{}",
+            self.api,
             urlencoding::encode(&self.calendar_id),
             urlencoding::encode(&id),
         );
@@ -359,7 +369,8 @@ impl GoogleCalendarClient {
 
         tracing::info!("Updating cleaning buffer times for {}", booking_id);
         let url = format!(
-            "https://www.googleapis.com/calendar/v3/calendars/{}/events/{}",
+            "{}/calendar/v3/calendars/{}/events/{}",
+            self.api,
             urlencoding::encode(&self.calendar_id),
             urlencoding::encode(&id),
         );
@@ -402,7 +413,8 @@ impl GoogleCalendarClient {
         tracing::info!("Deleting Google Calendar event {}", gcal_event_id);
 
         let url = format!(
-            "https://www.googleapis.com/calendar/v3/calendars/{}/events/{}",
+            "{}/calendar/v3/calendars/{}/events/{}",
+            self.api,
             urlencoding::encode(&self.calendar_id),
             urlencoding::encode(gcal_event_id),
         );
@@ -512,7 +524,7 @@ fn unescape_ics_text(input: &str) -> String {
         .replace("\\\\", "\\")
 }
 
-fn generate_jwt(client_email: &str, private_key: &str) -> Result<String> {
+fn generate_jwt(client_email: &str, private_key: &str, audience: &str) -> Result<String> {
     use jsonwebtoken::{encode, Algorithm, EncodingKey};
     use serde::{Deserialize, Serialize};
 
@@ -529,7 +541,7 @@ fn generate_jwt(client_email: &str, private_key: &str) -> Result<String> {
     let claims = Claims {
         iss: client_email.to_string(),
         scope: "https://www.googleapis.com/auth/calendar".to_string(),
-        aud: "https://oauth2.googleapis.com/token".to_string(),
+        aud: audience.to_string(),
         exp: now + 3600,
         iat: now,
     };
@@ -542,7 +554,7 @@ fn generate_jwt(client_email: &str, private_key: &str) -> Result<String> {
     Ok(encode(&header, &claims, &key)?)
 }
 
-async fn exchange_jwt_for_token(jwt: &str) -> Result<String> {
+async fn exchange_jwt_for_token(jwt: &str, token_url: &str) -> Result<String> {
     let client = reqwest::Client::new();
 
     let params = [
@@ -550,11 +562,7 @@ async fn exchange_jwt_for_token(jwt: &str) -> Result<String> {
         ("assertion", jwt),
     ];
 
-    let response = client
-        .post("https://oauth2.googleapis.com/token")
-        .form(&params)
-        .send()
-        .await?;
+    let response = client.post(token_url).form(&params).send().await?;
 
     if !response.status().is_success() {
         let error_text = response.text().await.unwrap_or_default();
@@ -660,5 +668,493 @@ mod tests {
         let d = desired(at(2, 23), at(5, 18), "Guests: 4 adults");
         let s = stored(at(2, 23), at(5, 18), "Guests: 2 adults");
         assert!(booking_update_body(&s, &d, true).is_none());
+    }
+}
+
+#[cfg(test)]
+mod mock_tests {
+    use crate::test_support::{mock_google_token, service_account_json, endpoints};
+    use super::GoogleCalendarClient;
+    use wiremock::matchers::{method, path_regex};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn authenticates_and_lists_bookable_events() {
+        let server = MockServer::start().await;
+        mock_google_token(&server).await;
+        Mock::given(method("GET"))
+            .and(path_regex(r"^/calendar/v3/calendars/.+/events$"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "items": [{
+                    "id": "evt1",
+                    "summary": "Reserved - Jane",
+                    "description": "Phone Number (Last 4 Digits): 1234",
+                    "start": { "dateTime": "2999-01-10T15:00:00-08:00" },
+                    "end": { "dateTime": "2999-01-12T10:00:00-08:00" }
+                }]
+            })))
+            .mount(&server)
+            .await;
+
+        let client = GoogleCalendarClient::new(
+            "cal@example.com".to_string(),
+            &service_account_json(),
+            &endpoints(&server),
+        )
+        .await
+        .expect("auth succeeds");
+
+        let events = client.list_bookable_events().await.expect("listing succeeds");
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].reservation_id, "evt1");
+    }
+}
+
+#[cfg(test)]
+mod write_tests {
+    use super::{BookingSync, GoogleCalendarClient};
+    use crate::test_support::{booking, endpoints, mock_find_by_uid, mock_google_token, service_account_json};
+    use wiremock::matchers::{method, path_regex};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    async fn client(server: &MockServer) -> GoogleCalendarClient {
+        mock_google_token(server).await;
+        GoogleCalendarClient::new("cal@example.com".into(), &service_account_json(), &endpoints(server))
+            .await
+            .expect("auth succeeds")
+    }
+
+    fn ok_json(body: serde_json::Value) -> ResponseTemplate {
+        ResponseTemplate::new(200).set_body_json(body)
+    }
+
+    #[tokio::test]
+    async fn sync_creates_a_missing_booking_event() {
+        let server = MockServer::start().await;
+        let c = client(&server).await;
+        mock_find_by_uid(&server, "HMNEW@airbnb-sync.local", serde_json::json!([])).await;
+        Mock::given(method("POST"))
+            .and(path_regex(r"/events$"))
+            .respond_with(ok_json(serde_json::json!({ "id": "new1" })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let result = c.sync_booking_event(&booking("HMNEW"), false).await.unwrap();
+        assert_eq!(result, BookingSync::Created);
+    }
+
+    #[tokio::test]
+    async fn sync_reports_unchanged_when_the_event_matches() {
+        let server = MockServer::start().await;
+        let c = client(&server).await;
+        let b = booking("HMSAME");
+        mock_find_by_uid(
+            &server,
+            "HMSAME@airbnb-sync.local",
+            serde_json::json!([{
+                "id": "evt-same",
+                "summary": b.title,
+                "description": b.description,
+                "start": { "dateTime": "2999-01-10T15:00:00-08:00" },
+                "end": { "dateTime": "2999-01-12T10:00:00-08:00" },
+            }]),
+        )
+        .await;
+
+        let result = c.sync_booking_event(&b, true).await.unwrap();
+        assert_eq!(result, BookingSync::Unchanged);
+    }
+
+    #[tokio::test]
+    async fn sync_patches_an_existing_event_whose_times_changed() {
+        let server = MockServer::start().await;
+        let c = client(&server).await;
+        mock_find_by_uid(
+            &server,
+            "HMMOVE@airbnb-sync.local",
+            serde_json::json!([{
+                "id": "evt-move",
+                "summary": "Reserved - HMMOVE",
+                "description": "Reservation: HMMOVE",
+                "start": { "dateTime": "2999-01-10T14:00:00-08:00" },
+                "end": { "dateTime": "2999-01-12T10:00:00-08:00" },
+            }]),
+        )
+        .await;
+        Mock::given(method("PATCH"))
+            .and(path_regex(r"/events/evt-move$"))
+            .respond_with(ok_json(serde_json::json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let result = c.sync_booking_event(&booking("HMMOVE"), true).await.unwrap();
+        assert_eq!(result, BookingSync::Updated);
+    }
+
+    #[tokio::test]
+    async fn sync_surfaces_a_failed_patch() {
+        let server = MockServer::start().await;
+        let c = client(&server).await;
+        mock_find_by_uid(
+            &server,
+            "HMBAD@airbnb-sync.local",
+            serde_json::json!([{
+                "id": "evt-bad",
+                "summary": "Reserved - HMBAD",
+                "description": "Reservation: HMBAD",
+                "start": { "dateTime": "2999-01-10T14:00:00-08:00" },
+                "end": { "dateTime": "2999-01-12T10:00:00-08:00" },
+            }]),
+        )
+        .await;
+        Mock::given(method("PATCH"))
+            .respond_with(ResponseTemplate::new(403).set_body_string("forbidden"))
+            .mount(&server)
+            .await;
+
+        let err = c.sync_booking_event(&booking("HMBAD"), true).await.unwrap_err();
+        assert!(err.to_string().contains("Failed to update event HMBAD"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn sync_surfaces_a_failed_lookup_and_a_failed_insert() {
+        let server = MockServer::start().await;
+        let c = client(&server).await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("boom"))
+            .mount(&server)
+            .await;
+        let err = c.sync_booking_event(&booking("HMLOOK"), false).await.unwrap_err();
+        assert!(err.to_string().contains("Failed to look up event"), "{err}");
+
+        let server = MockServer::start().await;
+        let c = client(&server).await;
+        mock_find_by_uid(&server, "HMINS@airbnb-sync.local", serde_json::json!([])).await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(400).set_body_string("bad event"))
+            .mount(&server)
+            .await;
+        let err = c.sync_booking_event(&booking("HMINS"), false).await.unwrap_err();
+        assert!(err.to_string().contains("bad event") || err.to_string().contains("Failed"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn cleaning_buffer_is_created_then_left_alone_when_current() {
+        let server = MockServer::start().await;
+        let c = client(&server).await;
+        let b = booking("HMBUF");
+        let buffer = crate::buffer::cleaning_buffer_for(&b, 3).expect("buffer");
+
+        mock_find_by_uid(&server, "HMBUF-buffer@airbnb-sync.local", serde_json::json!([])).await;
+        Mock::given(method("POST"))
+            .respond_with(ok_json(serde_json::json!({ "id": "buf1" })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert_eq!(c.upsert_cleaning_buffer("HMBUF", &buffer).await.unwrap(), "buf1");
+    }
+
+    #[tokio::test]
+    async fn cleaning_buffer_with_drifted_times_is_patched() {
+        let server = MockServer::start().await;
+        let c = client(&server).await;
+        let buffer = crate::buffer::cleaning_buffer_for(&booking("HMDRIFT"), 3).expect("buffer");
+        mock_find_by_uid(
+            &server,
+            "HMDRIFT-buffer@airbnb-sync.local",
+            serde_json::json!([{
+                "id": "buf-drift",
+                "start": { "dateTime": "2000-01-01T00:00:00Z" },
+                "end": { "dateTime": "2000-01-01T01:00:00Z" },
+            }]),
+        )
+        .await;
+        Mock::given(method("PATCH"))
+            .and(path_regex(r"/events/buf-drift$"))
+            .respond_with(ok_json(serde_json::json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert_eq!(c.upsert_cleaning_buffer("HMDRIFT", &buffer).await.unwrap(), "buf-drift");
+    }
+
+    #[tokio::test]
+    async fn cleaning_buffer_matching_times_skips_the_patch() {
+        let server = MockServer::start().await;
+        let c = client(&server).await;
+        let buffer = crate::buffer::cleaning_buffer_for(&booking("HMOK"), 3).expect("buffer");
+        mock_find_by_uid(
+            &server,
+            "HMOK-buffer@airbnb-sync.local",
+            serde_json::json!([{
+                "id": "buf-ok",
+                "start": { "dateTime": buffer.checkin.to_rfc3339() },
+                "end": { "dateTime": buffer.checkout.to_rfc3339() },
+            }]),
+        )
+        .await;
+        // No PATCH mock: an unexpected patch would return 404 and fail the call.
+        assert_eq!(c.upsert_cleaning_buffer("HMOK", &buffer).await.unwrap(), "buf-ok");
+    }
+
+    #[tokio::test]
+    async fn cleaning_buffer_patch_failure_is_reported() {
+        let server = MockServer::start().await;
+        let c = client(&server).await;
+        let buffer = crate::buffer::cleaning_buffer_for(&booking("HMPF"), 3).expect("buffer");
+        mock_find_by_uid(
+            &server,
+            "HMPF-buffer@airbnb-sync.local",
+            serde_json::json!([{ "id": "buf-pf", "start": {}, "end": {} }]),
+        )
+        .await;
+        Mock::given(method("PATCH"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("nope"))
+            .mount(&server)
+            .await;
+        let err = c.upsert_cleaning_buffer("HMPF", &buffer).await.unwrap_err();
+        assert!(err.to_string().contains("Failed to update cleaning buffer"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn deleting_a_buffer_removes_it_and_tolerates_missing_or_gone_events() {
+        let server = MockServer::start().await;
+        let c = client(&server).await;
+        mock_find_by_uid(&server, "HMGONE-buffer@airbnb-sync.local", serde_json::json!([])).await;
+        c.delete_cleaning_buffer("HMGONE").await.unwrap(); // nothing to delete
+
+        let server = MockServer::start().await;
+        let c = client(&server).await;
+        mock_find_by_uid(
+            &server,
+            "HMDEL-buffer@airbnb-sync.local",
+            serde_json::json!([{ "id": "buf-del" }]),
+        )
+        .await;
+        Mock::given(method("DELETE"))
+            .and(path_regex(r"/events/buf-del$"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        c.delete_cleaning_buffer("HMDEL").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn delete_event_treats_404_and_410_as_success_and_other_errors_as_failure() {
+        let server = MockServer::start().await;
+        let c = client(&server).await;
+        Mock::given(method("DELETE"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        c.delete_event("gone").await.unwrap();
+
+        let server = MockServer::start().await;
+        let c = client(&server).await;
+        Mock::given(method("DELETE"))
+            .respond_with(ResponseTemplate::new(410))
+            .mount(&server)
+            .await;
+        c.delete_event("gone").await.unwrap();
+
+        let server = MockServer::start().await;
+        let c = client(&server).await;
+        Mock::given(method("DELETE"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("down"))
+            .mount(&server)
+            .await;
+        let err = c.delete_event("broken").await.unwrap_err();
+        assert!(err.to_string().contains("Failed to delete event broken"), "{err}");
+    }
+}
+
+#[cfg(test)]
+mod list_and_auth_tests {
+    use super::GoogleCalendarClient;
+    use crate::test_support::{endpoints, mock_google_token, service_account_json, TEST_PRIVATE_KEY};
+    use wiremock::matchers::{method, path_regex, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const RESERVED: &str = "Reserved - Jane";
+    const PHONE_DESC: &str = "Phone Number (Last 4 Digits): 1234";
+
+    fn item(id: &str, title: &str, desc: &str, start: &str, end: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": id,
+            "summary": title,
+            "description": desc,
+            "start": { "dateTime": start },
+            "end": { "dateTime": end },
+        })
+    }
+
+    async fn client(server: &MockServer) -> GoogleCalendarClient {
+        mock_google_token(server).await;
+        GoogleCalendarClient::new("cal@example.com".into(), &service_account_json(), &endpoints(server))
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn lists_follow_pagination_and_keep_only_reservations() {
+        let server = MockServer::start().await;
+        let c = client(&server).await;
+        // Page 1 has a next token; page 2 is the last page.
+        Mock::given(method("GET"))
+            .and(path_regex(r"/events$"))
+            .and(query_param("pageToken", "page2"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "items": [item("p2", RESERVED, "", "2999-02-01T15:00:00-08:00", "2999-02-03T10:00:00-08:00")]
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path_regex(r"/events$"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "items": [
+                    item("p1", RESERVED, "", "2999-01-10T15:00:00-08:00", "2999-01-12T10:00:00-08:00"),
+                    item("personal", "Dentist", "no phone here", "2999-01-11T09:00:00-08:00", "2999-01-11T10:00:00-08:00"),
+                    item("phone", "Booking", PHONE_DESC, "2999-01-13T15:00:00-08:00", "2999-01-14T10:00:00-08:00"),
+                    item("past", RESERVED, "", "2000-01-01T15:00:00-08:00", "2000-01-03T10:00:00-08:00"),
+                ],
+                "nextPageToken": "page2"
+            })))
+            .mount(&server)
+            .await;
+
+        let ids: Vec<String> = c
+            .list_bookable_events()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|e| e.reservation_id)
+            .collect();
+        assert_eq!(ids, vec!["p1", "phone", "p2"]);
+    }
+
+    #[tokio::test]
+    async fn code_listing_keeps_stays_in_progress_but_bookable_listing_does_not() {
+        let server = MockServer::start().await;
+        let c = client(&server).await;
+        Mock::given(method("GET"))
+            .and(path_regex(r"/events$"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "items": [
+                    item("current", RESERVED, "", "2000-01-01T15:00:00-08:00", "2999-01-03T10:00:00-08:00"),
+                    item("ended", RESERVED, "", "2000-01-01T15:00:00-08:00", "2000-01-03T10:00:00-08:00"),
+                ]
+            })))
+            .mount(&server)
+            .await;
+
+        let bookable: Vec<String> = c.list_bookable_events().await.unwrap().into_iter().map(|e| e.reservation_id).collect();
+        assert!(bookable.is_empty());
+        let codes: Vec<String> = c.list_code_events().await.unwrap().into_iter().map(|e| e.reservation_id).collect();
+        assert_eq!(codes, vec!["current"]);
+    }
+
+    #[tokio::test]
+    async fn all_day_and_unparseable_events_are_handled() {
+        let server = MockServer::start().await;
+        let c = client(&server).await;
+        Mock::given(method("GET"))
+            .and(path_regex(r"/events$"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "items": [
+                    { "id": "allday", "summary": RESERVED, "description": "",
+                      "start": { "date": "2999-03-01" }, "end": { "date": "2999-03-03" } },
+                    { "id": "badstart", "summary": RESERVED, "description": "",
+                      "start": { "dateTime": "not a time" }, "end": { "dateTime": "2999-03-03T10:00:00Z" } },
+                    { "id": "badend", "summary": RESERVED, "description": "",
+                      "start": { "dateTime": "2999-03-01T15:00:00Z" }, "end": { "dateTime": "not a time" } },
+                ]
+            })))
+            .mount(&server)
+            .await;
+
+        let events = c.list_bookable_events().await.unwrap();
+        let ids: Vec<&str> = events.iter().map(|e| e.reservation_id.as_str()).collect();
+        assert_eq!(ids, vec!["allday"]);
+    }
+
+    #[tokio::test]
+    async fn a_failed_list_is_reported() {
+        let server = MockServer::start().await;
+        let c = client(&server).await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(503).set_body_string("unavailable"))
+            .mount(&server)
+            .await;
+        let err = c.list_bookable_events().await.unwrap_err();
+        assert!(err.to_string().contains("Failed to list events"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_rejected_token_request_is_reported() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path_regex(r"/token$"))
+            .respond_with(ResponseTemplate::new(401).set_body_string("invalid_grant"))
+            .mount(&server)
+            .await;
+        let err = GoogleCalendarClient::new("cal".into(), &service_account_json(), &endpoints(&server))
+            .await
+            .err()
+            .expect("auth fails");
+        assert!(err.to_string().contains("Failed to authenticate"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_token_response_without_an_access_token_is_reported() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path_regex(r"/token$"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({ "expires_in": 3600 })))
+            .mount(&server)
+            .await;
+        let err = GoogleCalendarClient::new("cal".into(), &service_account_json(), &endpoints(&server))
+            .await
+            .err()
+            .expect("auth fails");
+        assert!(err.to_string().contains("Missing access_token"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn service_account_key_problems_are_reported() {
+        let server = MockServer::start().await;
+        mock_google_token(&server).await;
+        let ep = endpoints(&server);
+        let cases = [
+            ("{ not json", "line 1"),
+            (r#"{"private_key": "x"}"#, "client_email"),
+            (r#"{"client_email": "a@b"}"#, "private_key"),
+        ];
+        for (json, expect) in cases {
+            let err = GoogleCalendarClient::new("cal".into(), json, &ep)
+                .await
+                .err()
+                .expect("bad key is rejected");
+            assert!(err.to_string().contains(expect) || format!("{err:?}").contains(expect), "{json}: {err}");
+        }
+        // A key that is valid JSON but not a PEM signing key fails when signing.
+        let bad_pem = serde_json::json!({ "client_email": "a@b", "private_key": "not a key" }).to_string();
+        assert!(GoogleCalendarClient::new("cal".into(), &bad_pem, &ep).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn service_account_can_be_read_from_a_file_path() {
+        let server = MockServer::start().await;
+        mock_google_token(&server).await;
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/target/test-service-account.json");
+        let json = serde_json::json!({ "client_email": "bot@x", "private_key": TEST_PRIVATE_KEY }).to_string();
+        std::fs::write(path, json).unwrap();
+        GoogleCalendarClient::new("cal".into(), path, &endpoints(&server))
+            .await
+            .expect("file key authenticates");
+        std::fs::remove_file(path).ok();
+        assert!(GoogleCalendarClient::new("cal".into(), path, &endpoints(&server)).await.is_err());
     }
 }

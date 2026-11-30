@@ -4,6 +4,8 @@ mod event_filter;
 mod google;
 mod ics;
 mod logger;
+#[cfg(test)]
+mod test_support;
 mod mail_parse;
 mod mailbox;
 mod models;
