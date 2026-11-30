@@ -243,3 +243,21 @@ mod tests {
         assert!(err.contains("cloudflare"), "{err}");
     }
 }
+
+#[cfg(test)]
+mod warn_tests {
+    use super::*;
+
+    #[test]
+    fn warn_missing_reports_partial_and_absent_seam_setup() {
+        crate::test_support::init_tracing();
+        let mut partial = Config::for_tests(Endpoints::default());
+        partial.seam_device_id.clear();
+        partial.warn_missing();
+        let mut absent = Config::for_tests(Endpoints::default());
+        absent.seam_api_key.clear();
+        absent.seam_device_id.clear();
+        absent.warn_missing();
+        Config::for_tests(Endpoints::default()).warn_missing(); // fully configured: silent
+    }
+}

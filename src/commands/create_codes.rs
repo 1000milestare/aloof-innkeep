@@ -174,3 +174,336 @@ mod tests {
         assert_eq!(fmt_range(&event), "2026-07-04 15:00 → 2026-07-06 10:00");
     }
 }
+
+#[cfg(test)]
+mod mock_tests {
+    use super::create_codes_command;
+    use crate::test_support::{
+        calendar_item, config, mock_google_token, mock_list_events, service_account_json,
+    };
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const PHONE: &str = "Phone Number (Last 4 Digits): 1234";
+    const FUTURE_START: &str = "2999-01-10T15:00:00-08:00";
+    const FUTURE_END: &str = "2999-01-12T10:00:00-08:00";
+
+    /// Google config pointing at the mock, with a service account the mock accepts.
+    fn cfg(server: &MockServer) -> crate::models::Config {
+        let mut c = config(server);
+        c.google_service_account_json = service_account_json();
+        c
+    }
+
+    async fn setup(server: &MockServer, items: serde_json::Value) {
+        mock_google_token(server).await;
+        mock_list_events(server, items).await;
+    }
+
+    fn seam_list(codes: serde_json::Value) -> Mock {
+        Mock::given(method("POST"))
+            .and(path("/access_codes/list"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "access_codes": codes })),
+            )
+    }
+
+    #[tokio::test]
+    async fn creates_a_code_for_a_new_reservation() {
+        let server = MockServer::start().await;
+        setup(
+            &server,
+            serde_json::json!([calendar_item(
+                "HMNEWCODE",
+                "Reserved - x",
+                PHONE,
+                FUTURE_START,
+                FUTURE_END
+            )]),
+        )
+        .await;
+        seam_list(serde_json::json!([])).mount(&server).await;
+        Mock::given(method("POST"))
+            .and(path("/access_codes/create"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        create_codes_command(&cfg(&server), false).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_up_to_date_code_is_left_alone() {
+        let server = MockServer::start().await;
+        let title = "Reserved - x";
+        setup(
+            &server,
+            serde_json::json!([calendar_item(
+                "HMSAMECODE",
+                title,
+                PHONE,
+                FUTURE_START,
+                FUTURE_END
+            )]),
+        )
+        .await;
+        let event = crate::test_support::booking("HMSAMECODE");
+        seam_list(serde_json::json!([{
+            "access_code_id": "ac-same",
+            "name": "HMSAMECODE",
+            "code": "1234",
+            "starts_at": event.checkin.to_rfc3339(),
+            "ends_at": event.checkout.to_rfc3339(),
+        }]))
+        .mount(&server)
+        .await;
+        // No create or update mock: either call would return 404 and fail the run.
+        create_codes_command(&cfg(&server), false).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_changed_pin_or_time_updates_the_existing_code() {
+        let server = MockServer::start().await;
+        setup(
+            &server,
+            serde_json::json!([calendar_item(
+                "HMUPD",
+                "Reserved - x",
+                PHONE,
+                FUTURE_START,
+                FUTURE_END
+            )]),
+        )
+        .await;
+        seam_list(serde_json::json!([{
+            "access_code_id": "ac-upd",
+            "name": "HMUPD",
+            "code": "0000",
+            "starts_at": "2999-01-10T20:00:00Z",
+            "ends_at": "2999-01-12T18:00:00Z",
+        }]))
+        .mount(&server)
+        .await;
+        Mock::given(method("POST"))
+            .and(path("/access_codes/update"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        create_codes_command(&cfg(&server), false).await.unwrap();
+    }
+
+    async fn update_mock(server: &MockServer) {
+        Mock::given(method("POST"))
+            .and(path("/access_codes/update"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+            .expect(1)
+            .mount(server)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_pin_change_alone_leaves_the_times_unchanged() {
+        let server = MockServer::start().await;
+        setup(
+            &server,
+            serde_json::json!([calendar_item(
+                "HMPINONLY",
+                "Reserved - x",
+                PHONE,
+                FUTURE_START,
+                FUTURE_END
+            )]),
+        )
+        .await;
+        seam_list(serde_json::json!([{
+            "access_code_id": "ac-pin", "name": "HMPINONLY", "code": "0000",
+            "starts_at": "2999-01-10T23:00:00Z", "ends_at": "2999-01-12T18:00:00Z",
+        }]))
+        .mount(&server)
+        .await;
+        update_mock(&server).await;
+        create_codes_command(&cfg(&server), false).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_time_change_alone_leaves_the_pin_unchanged() {
+        let server = MockServer::start().await;
+        setup(
+            &server,
+            serde_json::json!([calendar_item(
+                "HMTIMEONLY",
+                "Reserved - x",
+                PHONE,
+                FUTURE_START,
+                FUTURE_END
+            )]),
+        )
+        .await;
+        seam_list(serde_json::json!([{
+            "access_code_id": "ac-time", "name": "HMTIMEONLY", "code": "1234",
+            "starts_at": "2999-01-10T20:00:00Z", "ends_at": "2999-01-12T18:00:00Z",
+        }]))
+        .mount(&server)
+        .await;
+        update_mock(&server).await;
+        create_codes_command(&cfg(&server), false).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn dry_run_reports_what_would_change_without_writing() {
+        let server = MockServer::start().await;
+        setup(
+            &server,
+            serde_json::json!([
+                calendar_item("HMDRYNEW", "Reserved - x", PHONE, FUTURE_START, FUTURE_END),
+                calendar_item("HMDRYUPD", "Reserved - x", PHONE, FUTURE_START, FUTURE_END),
+            ]),
+        )
+        .await;
+        seam_list(serde_json::json!([{
+            "access_code_id": "ac-d", "name": "HMDRYUPD", "code": "0000",
+            "starts_at": "2000-01-01T00:00:00Z", "ends_at": "2000-01-02T00:00:00Z",
+        }]))
+        .mount(&server)
+        .await;
+        // Writes would hit these mocks; dry run must not call them.
+        Mock::given(method("POST"))
+            .and(path("/access_codes/create"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/access_codes/update"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&server)
+            .await;
+        create_codes_command(&cfg(&server), true).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_stay_in_progress_with_no_code_is_not_given_one() {
+        let server = MockServer::start().await;
+        setup(
+            &server,
+            serde_json::json!([calendar_item(
+                "HMLATE",
+                "Reserved - x",
+                PHONE,
+                "2000-01-01T15:00:00-08:00",
+                FUTURE_END
+            )]),
+        )
+        .await;
+        seam_list(serde_json::json!([])).mount(&server).await;
+        Mock::given(method("POST"))
+            .and(path("/access_codes/create"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&server)
+            .await;
+        create_codes_command(&cfg(&server), false).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn events_without_a_phone_are_skipped() {
+        let server = MockServer::start().await;
+        setup(
+            &server,
+            serde_json::json!([calendar_item(
+                "HMNOPHONE",
+                "Reserved - x",
+                "no number",
+                FUTURE_START,
+                FUTURE_END
+            )]),
+        )
+        .await;
+        seam_list(serde_json::json!([])).mount(&server).await;
+        Mock::given(method("POST"))
+            .and(path("/access_codes/create"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&server)
+            .await;
+        create_codes_command(&cfg(&server), false).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_failed_device_read_skips_every_event_and_counts_a_failure() {
+        let server = MockServer::start().await;
+        setup(
+            &server,
+            serde_json::json!([calendar_item(
+                "HMREAD",
+                "Reserved - x",
+                PHONE,
+                FUTURE_START,
+                FUTURE_END
+            )]),
+        )
+        .await;
+        Mock::given(method("POST"))
+            .and(path("/access_codes/list"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+        let before = crate::logger::failure_count();
+        create_codes_command(&cfg(&server), false).await.unwrap();
+        assert!(crate::logger::failure_count() > before);
+    }
+
+    #[tokio::test]
+    async fn failed_create_and_update_writes_are_counted_not_fatal() {
+        let server = MockServer::start().await;
+        setup(
+            &server,
+            serde_json::json!([
+                calendar_item("HMFAILC", "Reserved - x", PHONE, FUTURE_START, FUTURE_END),
+                calendar_item("HMFAILU", "Reserved - x", PHONE, FUTURE_START, FUTURE_END),
+            ]),
+        )
+        .await;
+        seam_list(serde_json::json!([{
+            "access_code_id": "ac-f", "name": "HMFAILU", "code": "0000",
+            "starts_at": "2000-01-01T00:00:00Z", "ends_at": "2000-01-02T00:00:00Z",
+        }]))
+        .mount(&server)
+        .await;
+        Mock::given(method("POST"))
+            .and(path("/access_codes/create"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("nope"))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/access_codes/update"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("nope"))
+            .mount(&server)
+            .await;
+        let before = crate::logger::failure_count();
+        create_codes_command(&cfg(&server), false).await.unwrap();
+        assert!(crate::logger::failure_count() >= before + 2);
+    }
+
+    #[tokio::test]
+    async fn a_failed_event_listing_is_an_error() {
+        let server = MockServer::start().await;
+        mock_google_token(&server).await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        assert!(create_codes_command(&cfg(&server), false).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn returns_early_when_seam_is_not_configured() {
+        let server = MockServer::start().await;
+        let mut c = cfg(&server);
+        c.seam_api_key.clear();
+        create_codes_command(&c, false).await.unwrap();
+    }
+}

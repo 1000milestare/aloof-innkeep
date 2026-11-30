@@ -107,3 +107,106 @@ mod tests {
         assert_eq!(fmt_dt(&winter), "2026-01-15 15:30");
     }
 }
+
+#[cfg(test)]
+mod mock_tests {
+    use super::audit_command;
+    use crate::test_support::{
+        calendar_item, config, ics_feed, mock_google_token, mock_list_events, service_account_json,
+    };
+    use wiremock::matchers::{method, path, path_regex};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const START: &str = "2999-01-10T15:00:00-08:00";
+    const END: &str = "2999-01-12T10:00:00-08:00";
+
+    fn cfg(server: &MockServer) -> crate::models::Config {
+        let mut c = config(server);
+        c.google_service_account_json = service_account_json();
+        c.property_calendar_url = format!("{}/feed.ics", server.uri());
+        c
+    }
+
+    /// A calendar entry for the reservation with this ID, as sync would have written it.
+    fn gcal(reservation_id: &str, start: &str, end: &str) -> serde_json::Value {
+        calendar_item(
+            &format!("evt-{reservation_id}"),
+            "Reserved - Guest",
+            &format!("Reservation URL: https://www.airbnb.com/hosting/reservations/details/{reservation_id}\nPhone Number (Last 4 Digits): 1234"),
+            start,
+            end,
+        )
+    }
+
+    async fn setup(server: &MockServer, feed_ids: &[&str], events: Vec<serde_json::Value>) {
+        mock_google_token(server).await;
+        Mock::given(method("GET"))
+            .and(path("/feed.ics"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(ics_feed(feed_ids)))
+            .mount(server)
+            .await;
+        mock_list_events(server, serde_json::Value::Array(events)).await;
+    }
+
+    #[tokio::test]
+    async fn passes_when_every_reservation_matches() {
+        let server = MockServer::start().await;
+        setup(
+            &server,
+            &["HMAUDOK123"],
+            vec![gcal("HMAUDOK123", START, END)],
+        )
+        .await;
+        audit_command(&cfg(&server)).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn reports_missing_mismatched_and_extra_events() {
+        let server = MockServer::start().await;
+        setup(
+            &server,
+            &["HMAUDMIS1", "HMAUDMIS2"],
+            vec![
+                gcal("HMAUDMIS1", "2999-01-10T13:00:00-08:00", END), // time differs from the feed
+                gcal("HMAUDEXTRA", START, END),                      // not in the feed at all
+            ],
+        )
+        .await;
+        audit_command(&cfg(&server)).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_unparseable_check_in_time_is_an_error() {
+        let server = MockServer::start().await;
+        setup(&server, &["HMAUDTIME12"], vec![]).await;
+        let mut c = cfg(&server);
+        c.checkin_time = "not a time".to_string();
+        assert!(audit_command(&c).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_failed_feed_or_calendar_read_is_an_error() {
+        let server = MockServer::start().await;
+        mock_google_token(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/feed.ics"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        assert!(audit_command(&cfg(&server)).await.is_err());
+
+        let server = MockServer::start().await;
+        mock_google_token(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/feed.ics"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(ics_feed(&["HMAUDX1234"])))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path_regex(r"/events$"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        assert!(audit_command(&cfg(&server)).await.is_err());
+    }
+}

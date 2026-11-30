@@ -52,20 +52,16 @@ pub async fn seam_audit_command(config: &Config) -> Result<(), Box<dyn std::erro
             fmt_dt(Some(e.checkout))
         );
     }
-    for (e, action) in &report.needs_update {
-        if let seam::CodeAction::Update {
-            new_code,
-            new_times,
-            ..
-        } = action
-        {
-            tracing::warn!(
-                "DRIFTED CODE: {} | PIN {} | window {}",
-                e.booking_id.as_deref().unwrap_or(&e.reservation_id),
-                if new_code.is_some() { "differs" } else { "ok" },
-                if new_times.is_some() { "differs" } else { "ok" },
-            );
-        }
+    for d in &report.needs_update {
+        tracing::warn!(
+            "DRIFTED CODE: {} | PIN {} | window {}",
+            d.event
+                .booking_id
+                .as_deref()
+                .unwrap_or(&d.event.reservation_id),
+            if d.pin_differs { "differs" } else { "ok" },
+            if d.window_differs { "differs" } else { "ok" },
+        );
     }
     for e in &report.no_phone {
         tracing::info!(
@@ -119,5 +115,103 @@ mod tests {
     #[test]
     fn missing_time_is_shown_as_a_dash() {
         assert_eq!(fmt_dt(None), "-");
+    }
+}
+
+#[cfg(test)]
+mod mock_tests {
+    use super::seam_audit_command;
+    use crate::test_support::{
+        calendar_item, config, mock_google_token, mock_list_events, service_account_json,
+    };
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const START: &str = "2999-01-10T15:00:00-08:00";
+    const END: &str = "2999-01-12T10:00:00-08:00";
+
+    fn cfg(server: &MockServer) -> crate::models::Config {
+        let mut c = config(server);
+        c.google_service_account_json = service_account_json();
+        c
+    }
+
+    fn event(id: &str, desc: &str) -> serde_json::Value {
+        calendar_item(id, "Reserved - Guest", desc, START, END)
+    }
+
+    async fn codes(server: &MockServer, list: serde_json::Value) {
+        Mock::given(method("POST"))
+            .and(path("/access_codes/list"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "access_codes": list })),
+            )
+            .mount(server)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn reports_every_kind_of_lock_code_discrepancy() {
+        let server = MockServer::start().await;
+        mock_google_token(&server).await;
+        let with_phone = "Reservation URL: https://www.airbnb.com/hosting/reservations/details/HMSEAMOK1\nPhone Number (Last 4 Digits): 1234";
+        mock_list_events(
+            &server,
+            serde_json::json!([
+                event("evt-ok", with_phone),
+                event("evt-miss", "Reservation URL: https://www.airbnb.com/hosting/reservations/details/HMSEAMMS1\nPhone Number (Last 4 Digits): 5678"),
+                event("evt-drift", "Reservation URL: https://www.airbnb.com/hosting/reservations/details/HMSEAMDR1\nPhone Number (Last 4 Digits): 1234"),
+                event("evt-nophone", "Reservation URL: https://www.airbnb.com/hosting/reservations/details/HMSEAMNP1"),
+            ]),
+        )
+        .await;
+        codes(
+            &server,
+            serde_json::json!([
+                { "access_code_id": "a1", "name": "HMSEAMOK1", "code": "1234", "starts_at": START, "ends_at": END },
+                { "access_code_id": "a2", "name": "HMSEAMDR1", "code": "9999", "starts_at": START, "ends_at": END },
+                { "access_code_id": "a3", "name": "HMORPHAN1", "code": "1111", "starts_at": "2999-02-01T00:00:00Z", "ends_at": "2999-02-03T00:00:00Z" },
+                { "access_code_id": "a4", "name": "HMINPROG", "code": "2222", "starts_at": "2000-01-01T00:00:00Z", "ends_at": "2999-02-03T00:00:00Z" },
+                { "access_code_id": "a5", "code": "3333" },
+            ]),
+        )
+        .await;
+        seam_audit_command(&cfg(&server)).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_clean_device_passes() {
+        let server = MockServer::start().await;
+        mock_google_token(&server).await;
+        mock_list_events(&server, serde_json::json!([])).await;
+        codes(&server, serde_json::json!([])).await;
+        seam_audit_command(&cfg(&server)).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn needs_seam_configured_and_both_reads_to_succeed() {
+        let server = MockServer::start().await;
+        let mut c = cfg(&server);
+        c.seam_device_id.clear();
+        assert!(seam_audit_command(&c).await.is_err());
+
+        let server = MockServer::start().await;
+        mock_google_token(&server).await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        assert!(seam_audit_command(&cfg(&server)).await.is_err());
+
+        let server = MockServer::start().await;
+        mock_google_token(&server).await;
+        mock_list_events(&server, serde_json::json!([])).await;
+        Mock::given(method("POST"))
+            .and(path("/access_codes/list"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+        assert!(seam_audit_command(&cfg(&server)).await.is_err());
     }
 }

@@ -38,9 +38,7 @@ pub fn parse_time_commands(body: &str, reservation_id: &str) -> Vec<TimeCommand>
         r"(?i)^\s*(checkin|check-in|checkout|check-out)\s+{}\s+(\d{{1,2}}:\d{{2}}(?:\s*[ap]m)?)\s*$",
         regex::escape(reservation_id)
     );
-    let Ok(re) = Regex::new(&pattern) else {
-        return Vec::new();
-    };
+    let re = Regex::new(&pattern).expect("an escaped reservation ID makes a valid pattern");
 
     body.lines()
         .filter_map(|line| {
@@ -514,5 +512,15 @@ GUEST PAID
     #[test]
     fn test_resolve_times_empty_is_none() {
         assert!(resolve_times(Vec::new(), Vec::new(), "15:00", "10:00").is_none());
+    }
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use super::to_24h;
+
+    #[test]
+    fn a_bare_hour_is_not_a_clock_time() {
+        assert_eq!(to_24h("12"), None);
     }
 }

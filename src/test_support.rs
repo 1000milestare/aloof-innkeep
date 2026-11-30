@@ -43,8 +43,21 @@ pub fn service_account_json() -> String {
     .to_string()
 }
 
+/// Install a trace-level subscriber once. Without one, tracing skips evaluating
+/// log arguments, so the lines that build them would never run under test.
+pub(crate) fn init_tracing() {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        let _ = tracing_subscriber::fmt()
+            .with_test_writer()
+            .with_max_level(tracing::Level::TRACE)
+            .try_init();
+    });
+}
+
 /// Every external API base pointed at one mock server.
 pub fn endpoints(server: &MockServer) -> Endpoints {
+    init_tracing();
     Endpoints {
         google_calendar: server.uri(),
         google_token: format!("{}/token", server.uri()),
@@ -76,8 +89,12 @@ pub fn booking(id: &str) -> crate::models::CalendarEvent {
     crate::models::CalendarEvent {
         title: format!("Reserved - {id}"),
         description: format!("Reservation: {id}\nPhone Number (Last 4 Digits): 1234"),
-        checkin: DateTime::parse_from_rfc3339("2999-01-10T15:00:00-08:00").unwrap().to_utc(),
-        checkout: DateTime::parse_from_rfc3339("2999-01-12T10:00:00-08:00").unwrap().to_utc(),
+        checkin: DateTime::parse_from_rfc3339("2999-01-10T15:00:00-08:00")
+            .unwrap()
+            .to_utc(),
+        checkout: DateTime::parse_from_rfc3339("2999-01-12T10:00:00-08:00")
+            .unwrap()
+            .to_utc(),
         reservation_id: id.to_string(),
         booking_id: Some(id.to_string()),
     }
@@ -89,7 +106,80 @@ pub async fn mock_find_by_uid(server: &MockServer, ical_uid: &str, items: serde_
     Mock::given(method("GET"))
         .and(path_regex(r"/events$"))
         .and(query_param("iCalUID", ical_uid))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({ "items": items })))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({ "items": items })),
+        )
         .mount(server)
         .await;
+}
+
+/// Mock the calendar's event listing (used by commands that list events).
+pub async fn mock_list_events(server: &MockServer, items: serde_json::Value) {
+    use wiremock::matchers::query_param_is_missing;
+    Mock::given(method("GET"))
+        .and(path_regex(r"/events$"))
+        .and(query_param_is_missing("iCalUID"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({ "items": items })),
+        )
+        .mount(server)
+        .await;
+}
+
+/// A calendar item as the Google API returns it, for a booking event.
+pub fn calendar_item(
+    id: &str,
+    title: &str,
+    desc: &str,
+    start: &str,
+    end: &str,
+) -> serde_json::Value {
+    serde_json::json!({
+        "id": id,
+        "summary": title,
+        "description": desc,
+        "start": { "dateTime": start },
+        "end": { "dateTime": end },
+    })
+}
+
+/// Mock the KV store with the given mails. Each entry is (timestamp ms, raw MIME).
+pub async fn mock_kv_mails(server: &MockServer, mails: &[(&str, &str)]) {
+    let keys: Vec<serde_json::Value> = mails
+        .iter()
+        .enumerate()
+        .map(|(i, (ts, _))| serde_json::json!({ "name": format!("mail:{ts}:k{i}") }))
+        .collect();
+    Mock::given(method("GET"))
+        .and(path_regex(r"/keys$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": keys, "result_info": { "cursor": "" }
+        })))
+        .mount(server)
+        .await;
+    for (i, (ts, raw)) in mails.iter().enumerate() {
+        let key = format!("mail%3A{ts}%3Ak{i}");
+        Mock::given(method("GET"))
+            .and(path_regex(format!(r"/values/{key}$")))
+            .respond_with(ResponseTemplate::new(200).set_body_string(*raw))
+            .mount(server)
+            .await;
+    }
+}
+
+/// A plain email from the given sender, for the KV mock.
+pub fn raw_mail(from: &str, subject: &str, body: &str) -> String {
+    format!("From: {from}\r\nSubject: {subject}\r\n\r\n{body}\r\n")
+}
+
+/// An ICS feed listing the given reservation IDs as reserved stays.
+pub fn ics_feed(ids: &[&str]) -> String {
+    let mut s = String::from("BEGIN:VCALENDAR\r\n");
+    for id in ids {
+        s.push_str(&format!(
+            "BEGIN:VEVENT\r\nSUMMARY:Reserved - Guest\r\nDTSTART;VALUE=DATE:29990110\r\nDTEND;VALUE=DATE:29990112\r\nDESCRIPTION:Reservation URL: https://www.airbnb.com/hosting/reservations/details/{id}\r\nEND:VEVENT\r\n"
+        ));
+    }
+    s.push_str("END:VCALENDAR\r\n");
+    s
 }

@@ -135,10 +135,9 @@ pub async fn fetch_kv_mail(cfg: &KvConfig) -> Result<Vec<Mail>> {
             continue;
         }
         let raw = resp.text().await?;
-        match parse_raw(&raw, key_timestamp(&key).unwrap_or(0)) {
-            Some(mail) => mails.push(mail),
-            None => tracing::warn!("Could not parse stored mail {}", key),
-        }
+        // Nothing is kept from a message that does not parse (mailparse accepts
+        // every message in practice, so there is no separate warning for it).
+        mails.extend(parse_raw(&raw, key_timestamp(&key).unwrap_or(0)));
     }
     Ok(mails)
 }
@@ -168,24 +167,18 @@ pub enum Connector {
 }
 
 impl Connector {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Cloudflare => "cloudflare",
-        }
-    }
-
     /// Mail for these reservations. `kv` is the Cloudflare mail already read this run,
     /// so the store is read once however many connectors use it.
-    async fn mail(self, kv: &[Mail]) -> Result<Vec<Mail>> {
+    fn mail(self, kv: &[Mail]) -> Vec<Mail> {
         match self {
-            Self::Cloudflare => Ok(kv.to_vec()),
+            Self::Cloudflare => kv.to_vec(),
         }
     }
 
     /// Reservation codes named by cancellation mail from this connector.
-    async fn cancellations(self, kv: &[Mail]) -> Result<BTreeSet<String>> {
+    fn cancellations(self, kv: &[Mail]) -> BTreeSet<String> {
         match self {
-            Self::Cloudflare => Ok(cancelled_codes(kv)),
+            Self::Cloudflare => cancelled_codes(kv),
         }
     }
 }
@@ -206,35 +199,19 @@ pub fn active_connectors(config: &Config) -> Vec<Connector> {
 /// mail already read by `load_kv`. A failing connector is counted, and the others'
 /// results are still used.
 pub async fn collect_with(config: &Config, kv: &[Mail]) -> Result<Vec<Mail>> {
-    let mut mails = Vec::new();
-    for connector in active_connectors(config) {
-        match connector.mail(kv).await {
-            Ok(found) => mails.extend(found),
-            Err(e) => crate::fail!(
-                "✗ {} mail lookup failed, using other sources only: {}",
-                connector.name(),
-                e
-            ),
-        }
-    }
-    Ok(mails)
+    Ok(active_connectors(config)
+        .into_iter()
+        .flat_map(|connector| connector.mail(kv))
+        .collect())
 }
 
 /// Reservation codes named by cancellation mail from every active connector.
 /// `kv` is the Cloudflare mail already read by `load_kv`.
 pub async fn cancelled_ids_with(config: &Config, kv: &[Mail]) -> Result<BTreeSet<String>> {
-    let mut ids = BTreeSet::new();
-    for connector in active_connectors(config) {
-        match connector.cancellations(kv).await {
-            Ok(found) => ids.extend(found),
-            Err(e) => crate::fail!(
-                "✗ {} cancellation lookup failed, using other sources only: {}",
-                connector.name(),
-                e
-            ),
-        }
-    }
-    Ok(ids)
+    Ok(active_connectors(config)
+        .into_iter()
+        .flat_map(|connector| connector.cancellations(kv))
+        .collect())
 }
 
 /// Reservation codes named by cancellation emails, reading KV itself.
@@ -400,5 +377,273 @@ mod tests {
         ];
         let ids: Vec<String> = cancelled_codes(&mails).into_iter().collect();
         assert_eq!(ids, vec!["HMTEST12345".to_string()]);
+    }
+}
+
+#[cfg(test)]
+mod kv_tests {
+    use super::{fetch_kv_mail, load_kv, KvConfig};
+    use crate::test_support::{config, endpoints};
+    use wiremock::matchers::{method, path_regex, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const RAW: &str = "From: Automated <automated@airbnb.com>\r\nSubject: Reservation reminder\r\n\r\nCheck-in: 13:00\r\n";
+
+    fn kv(server: &MockServer) -> KvConfig {
+        KvConfig {
+            api_base: endpoints(server).cloudflare,
+            account_id: "acct".into(),
+            namespace_id: "ns".into(),
+            api_token: "token".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn reads_every_page_of_keys_then_every_message() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path_regex(r"/keys$"))
+            .and(query_param("cursor", "c2"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": [{ "name": "mail:2000:b" }],
+                "result_info": { "cursor": "" }
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path_regex(r"/keys$"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": [{ "name": "mail:1000:a" }, { "no_name": true }],
+                "result_info": { "cursor": "c2" }
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path_regex(r"/values/mail%3A1000%3Aa$"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(RAW))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path_regex(r"/values/mail%3A2000%3Ab$"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(RAW))
+            .mount(&server)
+            .await;
+
+        let mails = fetch_kv_mail(&kv(&server)).await.unwrap();
+        let mut stamps: Vec<i64> = mails.iter().map(|m| m.received_ms).collect();
+        stamps.sort();
+        assert_eq!(stamps, vec![1000, 2000]);
+        assert!(mails.iter().all(|m| m.from == "automated@airbnb.com"));
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_message_is_skipped_not_fatal() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path_regex(r"/keys$"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": [{ "name": "mail:5:gone" }], "result_info": { "cursor": "" }
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path_regex(r"/values/"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        assert!(fetch_kv_mail(&kv(&server)).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_failed_key_listing_is_an_error() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        assert!(fetch_kv_mail(&kv(&server)).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn load_reads_kv_only_when_cloudflare_is_a_listed_source() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path_regex(r"/keys$"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": [], "result_info": { "cursor": "" }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let mut cfg = config(&server);
+        assert!(load_kv(&cfg).await.unwrap().is_empty());
+
+        cfg.mail_sources.clear();
+        // Not listed: no request is made, so the single expected call above is the only one.
+        assert!(load_kv(&cfg).await.unwrap().is_empty());
+    }
+
+    #[test]
+    fn kv_config_needs_all_three_settings() {
+        let server_url = "http://localhost:1".to_string();
+        let mut cfg = crate::models::Config::for_tests(crate::models::Endpoints {
+            cloudflare: server_url,
+            ..Default::default()
+        });
+        assert!(KvConfig::from_config(&cfg).is_some());
+        cfg.cf_api_token.clear();
+        assert!(KvConfig::from_config(&cfg).is_none());
+    }
+}
+
+#[cfg(test)]
+mod connector_tests {
+    use super::*;
+    use crate::models::Endpoints;
+    use wiremock::matchers::{method, path_regex};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[test]
+    fn unknown_mail_sources_are_skipped() {
+        let mut c = Config::for_tests(Endpoints::default());
+        c.mail_sources = vec!["bogus".to_string(), "cloudflare".to_string()];
+        assert_eq!(active_connectors(&c), vec![Connector::Cloudflare]);
+    }
+
+    #[test]
+    fn a_message_with_only_html_has_no_plain_text() {
+        let raw = "From: automated@airbnb.com\r\nSubject: hi\r\nContent-Type: text/html\r\n\r\n<p>hi</p>\r\n";
+        assert_eq!(parse_raw(raw, 0).unwrap().text, "");
+    }
+
+    #[tokio::test]
+    async fn without_kv_credentials_no_mail_is_read() {
+        let mut c = Config::for_tests(Endpoints::default());
+        c.cf_api_token.clear();
+        assert!(load_kv(&c).await.unwrap().is_empty());
+    }
+
+    #[test]
+    fn only_the_first_check_in_from_the_owner_counts() {
+        let owner = "owner@example.com";
+        let mails = vec![Mail {
+            from: owner.to_string(),
+            subject: String::new(),
+            received_ms: 2000,
+            text: "checkin HMTWO1234 13:00\ncheckin HMTWO1234 14:00\n".to_string(),
+        }];
+        let times = reservation_times(&mails, &["HMTWO1234".to_string()], owner, "15:00", "10:00");
+        assert_eq!(times["HMTWO1234"].checkin_time, "13:00");
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_stored_mail_is_skipped() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path_regex(r"/keys$"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": [{ "name": "mail:1:a" }, { "name": "mail:2:b" }],
+                "result_info": { "cursor": "" }
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path_regex(r"/values/mail%3A1%3Aa$"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path_regex(r"/values/mail%3A2%3Ab$"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string("From: x@example.com\r\n\r\nhi"),
+            )
+            .mount(&server)
+            .await;
+        let kv = KvConfig {
+            api_base: server.uri(),
+            account_id: "acct".to_string(),
+            namespace_id: "ns".to_string(),
+            api_token: "token".to_string(),
+        };
+        let mails = fetch_kv_mail(&kv).await.unwrap();
+        assert_eq!(mails.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod paging_tests {
+    use super::*;
+    use wiremock::matchers::{method, path_regex, query_param, query_param_is_missing};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn key_listing_follows_the_cursor_across_pages() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path_regex(r"/keys$"))
+            .and(query_param_is_missing("cursor"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": [{ "name": "mail:1:a" }],
+                "result_info": { "cursor": "page2" }
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path_regex(r"/keys$"))
+            .and(query_param("cursor", "page2"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": [{ "name": "mail:2:b" }],
+                "result_info": { "cursor": "" }
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path_regex(r"/values/"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string("From: x@example.com\r\n\r\nhi"),
+            )
+            .mount(&server)
+            .await;
+        let kv = KvConfig {
+            api_base: server.uri(),
+            account_id: "acct".to_string(),
+            namespace_id: "ns".to_string(),
+            api_token: "token".to_string(),
+        };
+        assert_eq!(fetch_kv_mail(&kv).await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_key_listing_without_results_is_empty() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path_regex(r"/keys$"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "result_info": { "cursor": "" } })),
+            )
+            .mount(&server)
+            .await;
+        let kv = KvConfig {
+            api_base: server.uri(),
+            account_id: "acct".to_string(),
+            namespace_id: "ns".to_string(),
+            api_token: "token".to_string(),
+        };
+        assert!(fetch_kv_mail(&kv).await.unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_stranger_without_commands_is_ignored_quietly() {
+        let owner = "owner@example.com";
+        let mails = vec![Mail {
+            from: "stranger@example.com".to_string(),
+            subject: String::new(),
+            received_ms: 2000,
+            text: "hello there".to_string(),
+        }];
+        let times = reservation_times(&mails, &["HMSTRANGE1".to_string()], owner, "15:00", "10:00");
+        assert!(times.is_empty());
     }
 }
