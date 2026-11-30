@@ -18,7 +18,7 @@ lazy_static = "1.4"
 jsonwebtoken = { version = "12", features = ["aws_lc_rs"] }
 urlencoding = "2"
 chrono-tz = "0.10.4"
-mailparse = "0.18.0"
+mailparse = "0.19.0"
 
 [profile.release]
 opt-level = 3
