@@ -468,6 +468,12 @@ fn booking_update_body(
         if !time_matches(&existing["end"], desired.checkout) {
             body.insert("end".into(), time_body(desired.checkout));
         }
+        // Only the guest-count title is written; the plain title is left alone.
+        if desired.title.starts_with("Reserved (")
+            && existing["summary"].as_str() != Some(desired.title.as_str())
+        {
+            body.insert("summary".into(), json!(desired.title));
+        }
     }
 
     if let Some(guest_line) = desired
@@ -660,6 +666,23 @@ mod tests {
             at(5, 18),
             "Reservation URL: x\\nGuests: 3 adults",
         );
+        assert!(booking_update_body(&s, &d, true).is_none());
+    }
+
+    #[test]
+    fn guest_title_is_written_when_it_differs() {
+        let mut d = desired(at(2, 23), at(5, 18), "Reservation URL: x\nGuests: 5 adults");
+        d.title = "Reserved (5 guests): HMTEST00001".into();
+        let s = stored(at(2, 23), at(5, 18), "Reservation URL: x\nGuests: 5 adults");
+        let body = booking_update_body(&s, &d, true).unwrap();
+        assert_eq!(body["summary"], json!("Reserved (5 guests): HMTEST00001"));
+    }
+
+    #[test]
+    fn a_manually_edited_title_without_guest_count_is_kept() {
+        let d = desired(at(2, 23), at(5, 18), "Reservation URL: x\nGuests: 5 adults");
+        let mut s = stored(at(2, 23), at(5, 18), "Reservation URL: x\nGuests: 5 adults");
+        s["summary"] = json!("Reserved (10 guests): HMTEST00001");
         assert!(booking_update_body(&s, &d, true).is_none());
     }
 
