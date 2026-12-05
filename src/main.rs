@@ -49,6 +49,7 @@ async fn run(args: &[String], config: &Config) -> Result<(), Box<dyn Error>> {
         "cancel" => commands::cancel_command(config, dry_run).await?,
         "seam-audit" => commands::seam_audit_command(config).await?,
         "audit" => commands::audit_command(config).await?,
+        "title-report" => commands::title_report_command(config).await?,
         "" | "all" => {
             tracing::info!("Running full sync: ICS → Google → Seam");
             commands::sync_command(config, dry_run).await?;
@@ -72,6 +73,7 @@ fn print_help() {
     println!(
         "  aloof-innkeep cancel             # Remove events + codes for cancelled reservations"
     );
+    println!("  aloof-innkeep title-report       # Read-only: guest-count titles needed");
     println!("  aloof-innkeep --dry-run          # Preview any of the above");
 }
 
@@ -127,6 +129,7 @@ mod tests {
             "cancel",
             "seam-audit",
             "audit",
+            "title-report",
             "all",
             "",
         ] {

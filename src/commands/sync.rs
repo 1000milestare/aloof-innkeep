@@ -42,8 +42,14 @@ fn with_guest_count(description: &str, guests: &str) -> String {
     }
 }
 
+/// The calendar title that shows a guest count: "Reserved (5 guests): <ID>".
+pub(crate) fn guest_title(reservation_id: &str, guests: u32) -> String {
+    let noun = if guests == 1 { "guest" } else { "guests" };
+    format!("Reserved ({guests} {noun}): {reservation_id}")
+}
+
 /// The leading whole number in a guest count such as "5 adults".
-fn guest_total(guests: &str) -> Option<u32> {
+pub(crate) fn guest_total(guests: &str) -> Option<u32> {
     guests.split_whitespace().next()?.parse().ok()
 }
 
@@ -62,8 +68,7 @@ fn apply_reminder_times(
         if let Some(guests) = &times.guest_count {
             event.description = with_guest_count(&event.description, guests);
             if let Some(n) = guest_total(guests) {
-                let noun = if n == 1 { "guest" } else { "guests" };
-                event.title = format!("Reserved ({n} {noun}): {}", event.reservation_id);
+                event.title = guest_title(&event.reservation_id, n);
             }
         }
 
