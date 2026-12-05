@@ -42,6 +42,11 @@ fn with_guest_count(description: &str, guests: &str) -> String {
     }
 }
 
+/// The leading whole number in a guest count such as "5 adults".
+fn guest_total(guests: &str) -> Option<u32> {
+    guests.split_whitespace().next()?.parse().ok()
+}
+
 /// Apply per-reservation times and guest counts to events. Returns the IDs whose
 /// times came from a reminder or command, which are the only events allowed to
 /// update an existing calendar entry. Times that do not parse are ignored.
@@ -56,6 +61,10 @@ fn apply_reminder_times(
         };
         if let Some(guests) = &times.guest_count {
             event.description = with_guest_count(&event.description, guests);
+            if let Some(n) = guest_total(guests) {
+                let noun = if n == 1 { "guest" } else { "guests" };
+                event.title = format!("Reserved ({n} {noun}): {}", event.reservation_id);
+            }
         }
 
         // Keep the stay's dates and replace only the clock times.
@@ -258,6 +267,14 @@ mod tests {
         let d = with_guest_count("Reservation: ABC", "5 adults");
         assert_eq!(d, "Reservation: ABC\nGuests: 5 adults");
         assert_eq!(with_guest_count(&d, "5 adults"), d);
+    }
+
+    #[test]
+    fn guest_total_reads_the_leading_number() {
+        assert_eq!(guest_total("5 adults"), Some(5));
+        assert_eq!(guest_total("1 adult"), Some(1));
+        assert_eq!(guest_total("several"), None);
+        assert_eq!(guest_total(""), None);
     }
 
     #[test]
